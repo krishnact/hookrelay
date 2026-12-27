@@ -204,7 +204,7 @@ describe('events bulk cancel/retry API & filter builder', () => {
     expect(mockClientQuery.mock.calls[2][0]).toContain('NOT EXISTS');
     const insertCall = mockClientQuery.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO deliveries'));
     expect(insertCall?.[0]).toContain('first_eligible_at');
-    expect(insertCall?.[1][5]).toBeNull();
+    expect(insertCall?.[1][5][0]).toBeNull();
     expect(mockClientQuery.mock.calls.at(-1)?.[0]).toContain('pg_notify');
   });
 
@@ -249,6 +249,6 @@ describe('events bulk cancel/retry API & filter builder', () => {
     const insertSql = String(mockClientQuery.mock.calls[0][0]);
     expect(insertSql).toContain('first_eligible_at');
     expect(insertSql).not.toContain('initial_delay_ms');
-    expect(mockClientQuery.mock.calls[0][1][5]).toBeNull();
+    expect(mockClientQuery.mock.calls[0][1][5][0]).toBeNull();
   });
 });

@@ -255,6 +255,19 @@ export const eventRoutes: FastifyPluginAsync = async (fastify) => {
     const perPage = Math.min(100, Math.max(1, parseInt(query.per_page) || 20));
     const offset = (page - 1) * perPage;
 
+    // Optional keyset cursor pagination: ?cursor=<iso_received_at>|<event_id>
+    let cursorTs: string | null = null;
+    let cursorId: string | null = null;
+    if (typeof query.cursor === 'string' && query.cursor.includes('|')) {
+      const sep = query.cursor.indexOf('|');
+      const rawTs = query.cursor.slice(0, sep).trim();
+      const rawId = query.cursor.slice(sep + 1).trim();
+      if (rawTs && rawId && Number.isFinite(Date.parse(rawTs))) {
+        cursorTs = new Date(Date.parse(rawTs)).toISOString();
+        cursorId = rawId;
+      }
+    }
+
     const { whereClause, params } = buildEventFilterClause({
       ...query,
       workspace_id: showAll ? (typeof query.workspace_id === 'string' && query.workspace_id.trim() ? query.workspace_id.trim() : undefined) : scopedWorkspaceId,
@@ -262,7 +275,7 @@ export const eventRoutes: FastifyPluginAsync = async (fastify) => {
     });
 
     const totalRes = await db.query<{ count: string }>(
-      `SELECT COUNT(DISTINCT e.id)::text AS count
+      `SELECT COUNT(*)::text AS count
        FROM events e
        JOIN sources s ON e.source_id = s.id
        ${whereClause}`,
@@ -270,60 +283,95 @@ export const eventRoutes: FastifyPluginAsync = async (fastify) => {
     );
     const total = Number(totalRes.rows[0]?.count ?? 0);
 
-    const limitParam = `$${params.length + 1}`;
-    const offsetParam = `$${params.length + 2}`;
+    const pageParams: unknown[] = [...params];
+    let pageWhere = whereClause;
+    if (cursorTs && cursorId) {
+      const tsParam = `$${pageParams.length + 1}`;
+      const idParam = `$${pageParams.length + 2}`;
+      pageParams.push(cursorTs, cursorId);
+      const cursorPred = `(e.received_at, e.id) < (${tsParam}::timestamptz, ${idParam})`;
+      pageWhere = pageWhere ? `${pageWhere} AND ${cursorPred}` : `WHERE ${cursorPred}`;
+    }
 
+    const limitParam = `$${pageParams.length + 1}`;
+    pageParams.push(perPage);
+    let paginationClause = `LIMIT ${limitParam}`;
+    if (!cursorTs) {
+      const offsetParam = `$${pageParams.length + 1}`;
+      pageParams.push(offset);
+      paginationClause = `LIMIT ${limitParam} OFFSET ${offsetParam}`;
+    }
+
+    // Paginate events first so delivery/attempt LATERAL aggregations run only for this page.
     const eventsRes = await db.query(
-      `SELECT e.id, e.event_type, e.received_at, e.signature_valid,
-              e.organization_id, e.workspace_id,
+      `WITH page_events AS (
+         SELECT e.id, e.event_type, e.received_at, e.signature_valid,
+                e.organization_id, e.workspace_id,
+                s.name AS source_name, s.provider AS source_provider
+         FROM events e
+         JOIN sources s ON e.source_id = s.id
+         ${pageWhere}
+         ORDER BY e.received_at DESC, e.id DESC
+         ${paginationClause}
+       )
+       SELECT pe.id, pe.event_type, pe.received_at, pe.signature_valid,
+              pe.organization_id, pe.workspace_id,
               COALESCE(w.slug, 'default') AS workspace_slug,
               COALESCE(o.slug, 'default') AS organization_slug,
               COALESCE(o.name, 'Default Organization') AS organization_name,
               COALESCE(o.domain_id, 'default') AS organization_domain_id,
-              s.name AS source_name, s.provider AS source_provider,
-              COUNT(d.id)::int AS delivery_count,
-              COUNT(CASE WHEN d.status = 'success' THEN 1 END)::int AS success_count,
-              COUNT(CASE WHEN d.status IN ('failed', 'retrying', 'dead') THEN 1 END)::int AS failed_count,
-              COUNT(CASE WHEN d.status = 'pending' THEN 1 END)::int AS pending_count,
-              COUNT(CASE WHEN d.status = 'retrying' THEN 1 END)::int AS retrying_count,
-              COUNT(CASE WHEN d.status = 'dead' THEN 1 END)::int AS dead_count,
-              COUNT(CASE WHEN d.status = 'transform_failed' THEN 1 END)::int AS transform_failed_count,
-              COALESCE(
-                json_agg(
-                  DISTINCT jsonb_build_object(
-                    'id', ep.id,
-                    'name', NULLIF(BTRIM(ep.name), ''),
-                    'url', ep.url
-                  )
-                ) FILTER (WHERE ep.id IS NOT NULL),
-                '[]'::json
-              ) AS endpoints,
-              MAX(d.completed_at) AS last_completed_at,
-              MIN(
-                CASE WHEN d.status IN ('pending', 'retrying') THEN
-                  COALESCE(GREATEST(d.first_eligible_at, d.next_retry_at), NOW())
-                END
-              ) AS next_attempt_at,
-              COALESCE(
-                (
-                  SELECT MAX(a.attempted_at)
-                  FROM delivery_attempts a
-                  INNER JOIN deliveries d_att ON d_att.id = a.delivery_id
-                  WHERE d_att.event_id = e.id
-                ),
-                MAX(CASE WHEN COALESCE(d.attempts, 0) > 0 THEN d.completed_at END)
-              ) AS last_attempt_at
-       FROM events e
-       JOIN sources s ON e.source_id = s.id
-       LEFT JOIN workspaces w ON w.id = e.workspace_id
-       LEFT JOIN organizations o ON o.id = COALESCE(e.organization_id, w.organization_id, 'org_default')
-       LEFT JOIN deliveries d ON d.event_id = e.id
-       LEFT JOIN endpoints ep ON ep.id = d.endpoint_id
-       ${whereClause}
-       GROUP BY e.id, s.name, s.provider, w.slug, o.slug, o.name, o.domain_id
-       ORDER BY e.received_at DESC
-       LIMIT ${limitParam} OFFSET ${offsetParam}`,
-      [...params, perPage, offset],
+              pe.source_name, pe.source_provider,
+              COALESCE(da.delivery_count, 0) AS delivery_count,
+              COALESCE(da.success_count, 0) AS success_count,
+              COALESCE(da.failed_count, 0) AS failed_count,
+              COALESCE(da.pending_count, 0) AS pending_count,
+              COALESCE(da.retrying_count, 0) AS retrying_count,
+              COALESCE(da.dead_count, 0) AS dead_count,
+              COALESCE(da.transform_failed_count, 0) AS transform_failed_count,
+              COALESCE(da.endpoints, '[]'::json) AS endpoints,
+              da.last_completed_at,
+              da.next_attempt_at,
+              COALESCE(att.last_attempt_at, da.fallback_last_attempt_at) AS last_attempt_at
+       FROM page_events pe
+       LEFT JOIN workspaces w ON w.id = pe.workspace_id
+       LEFT JOIN organizations o ON o.id = COALESCE(pe.organization_id, w.organization_id, 'org_default')
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS delivery_count,
+                COUNT(*) FILTER (WHERE d.status = 'success')::int AS success_count,
+                COUNT(*) FILTER (WHERE d.status IN ('failed', 'retrying', 'dead'))::int AS failed_count,
+                COUNT(*) FILTER (WHERE d.status = 'pending')::int AS pending_count,
+                COUNT(*) FILTER (WHERE d.status = 'retrying')::int AS retrying_count,
+                COUNT(*) FILTER (WHERE d.status = 'dead')::int AS dead_count,
+                COUNT(*) FILTER (WHERE d.status = 'transform_failed')::int AS transform_failed_count,
+                COALESCE(
+                  json_agg(
+                    DISTINCT jsonb_build_object(
+                      'id', ep.id,
+                      'name', NULLIF(BTRIM(ep.name), ''),
+                      'url', ep.url
+                    )
+                  ) FILTER (WHERE ep.id IS NOT NULL),
+                  '[]'::json
+                ) AS endpoints,
+                MAX(d.completed_at) AS last_completed_at,
+                MIN(
+                  CASE WHEN d.status IN ('pending', 'retrying') THEN
+                    COALESCE(GREATEST(d.first_eligible_at, d.next_retry_at), NOW())
+                  END
+                ) AS next_attempt_at,
+                MAX(CASE WHEN COALESCE(d.attempts, 0) > 0 THEN d.completed_at END) AS fallback_last_attempt_at
+         FROM deliveries d
+         LEFT JOIN endpoints ep ON ep.id = d.endpoint_id
+         WHERE d.event_id = pe.id
+       ) da ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT MAX(a.attempted_at) AS last_attempt_at
+         FROM deliveries d_att
+         INNER JOIN delivery_attempts a ON a.delivery_id = d_att.id
+         WHERE d_att.event_id = pe.id
+       ) att ON TRUE
+       ORDER BY pe.received_at DESC, pe.id DESC`,
+      pageParams,
     );
 
     const events = eventsRes.rows.map((ev: any) => {
@@ -360,12 +408,16 @@ export const eventRoutes: FastifyPluginAsync = async (fastify) => {
       };
     }) as EventWithSource[];
 
+    const lastEvent = events.length === perPage ? events[events.length - 1] : null;
+    const nextCursor = lastEvent ? `${lastEvent.received_at}|${lastEvent.id}` : null;
+
     const response: PaginatedResponse<EventWithSource> = {
       data: events,
       total,
       page,
       per_page: perPage,
       total_pages: Math.ceil(total / perPage),
+      next_cursor: nextCursor,
     };
     return response;
   });

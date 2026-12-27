@@ -305,6 +305,7 @@ export interface PaginatedResponse<T> {
   page: number;
   per_page: number;
   total_pages: number;
+  next_cursor?: string | null;
 }
 
 export interface PaginationQuery {

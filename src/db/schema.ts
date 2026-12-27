@@ -169,8 +169,10 @@ CREATE TABLE IF NOT EXISTS events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_org_received ON events(organization_id, received_at DESC);
+CREATE INDEX IF NOT EXISTS idx_events_org_received_id ON events(organization_id, received_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_events_received ON events(received_at);
 CREATE INDEX IF NOT EXISTS idx_events_workspace_received ON events(workspace_id, received_at DESC);
+CREATE INDEX IF NOT EXISTS idx_events_workspace_received_id ON events(workspace_id, received_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_events_source ON events(source_id);
 CREATE INDEX IF NOT EXISTS idx_events_type ON events(event_type);
 CREATE INDEX IF NOT EXISTS idx_events_source_received ON events(source_id, received_at DESC);
