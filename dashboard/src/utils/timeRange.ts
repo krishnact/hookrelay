@@ -2,6 +2,8 @@ export type DatePresetId =
   | 'all'
   | '15m'
   | '90m'
+  | '6h'
+  | '12h'
   | '24h'
   | 'today'
   | 'yesterday'
@@ -20,10 +22,11 @@ export interface TimeRangeState {
 
 export const TIME_RANGE_STORAGE_KEY = 'hookrelay.timeRange';
 
-export const TIME_RANGE_PRESETS: { id: Exclude<DatePresetId, 'custom'>; label: string }[] = [
-  { id: 'all', label: 'All time' },
+export const TIME_RANGE_PRESETS: { id: Exclude<DatePresetId, 'all' | 'custom'>; label: string }[] = [
   { id: '15m', label: '15m' },
   { id: '90m', label: '90m' },
+  { id: '6h', label: '6h' },
+  { id: '12h', label: '12h' },
   { id: '24h', label: '24h' },
   { id: 'today', label: 'Today' },
   { id: 'yesterday', label: 'Yesterday' },
@@ -34,6 +37,8 @@ export const TIME_RANGE_PRESETS: { id: Exclude<DatePresetId, 'custom'>; label: s
 const RELATIVE_PRESETS = new Set<DatePresetId>([
   '15m',
   '90m',
+  '6h',
+  '12h',
   '24h',
   'today',
   'yesterday',
@@ -73,6 +78,12 @@ export function computeDatePreset(preset: Exclude<DatePresetId, 'all' | 'custom'
       break;
     case '90m':
       fromDate = new Date(now.getTime() - 90 * 60_000);
+      break;
+    case '6h':
+      fromDate = new Date(now.getTime() - 6 * 60 * 60_000);
+      break;
+    case '12h':
+      fromDate = new Date(now.getTime() - 12 * 60 * 60_000);
       break;
     case '24h':
       fromDate = new Date(now.getTime() - 24 * 60 * 60_000);
@@ -168,7 +179,7 @@ export function loadTimeRange(): TimeRangeState {
     if (!raw) return defaultTimeRange();
     const parsed = JSON.parse(raw) as Partial<TimeRangeState>;
     const preset = parsed.preset;
-    if (!preset) return defaultTimeRange();
+    if (!preset || preset === 'all') return defaultTimeRange();
     if (preset === 'custom') {
       return resolveTimeRange({
         preset: 'custom',

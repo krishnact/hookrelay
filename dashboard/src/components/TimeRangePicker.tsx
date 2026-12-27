@@ -23,13 +23,17 @@ const DROPDOWN_OPTIONS: { id: DatePresetId; label: string }[] = [
         ? 'Last 15 minutes'
         : preset.id === '90m'
           ? 'Last 90 minutes'
-          : preset.id === '24h'
-            ? 'Last 24 hours'
-            : preset.id === '7d'
-              ? 'Last 7 days'
-              : preset.id === '30d'
-                ? 'Last 30 days'
-                : preset.label,
+          : preset.id === '6h'
+            ? 'Last 6 hours'
+            : preset.id === '12h'
+              ? 'Last 12 hours'
+              : preset.id === '24h'
+                ? 'Last 24 hours'
+                : preset.id === '7d'
+                  ? 'Last 7 days'
+                  : preset.id === '30d'
+                    ? 'Last 30 days'
+                    : preset.label,
   })),
   { id: 'custom', label: 'Custom range' },
 ];

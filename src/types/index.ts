@@ -176,7 +176,7 @@ export interface Stats {
   top_event_types: { type: string; count: number }[];
   range_from?: string | null;
   range_to?: string | null;
-  bucket?: 'hour' | 'day';
+  bucket?: 'minute' | '5m' | 'hour' | 'day';
 }
 
 // ─── Config Types ───────────────────────────────────────────────

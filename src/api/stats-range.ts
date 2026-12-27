@@ -1,4 +1,4 @@
-export type BucketGrain = 'hour' | 'day';
+export type BucketGrain = 'minute' | '5m' | 'hour' | 'day';
 
 export interface ParsedStatsRange {
   from: string | null;
@@ -43,7 +43,14 @@ export function parseStatsRange(query: { from?: string; to?: string } | undefine
     ? new Date(fromParsed)
     : new Date(chartTo.getTime() - 24 * 3600 * 1000);
   const spanMs = Math.max(0, chartTo.getTime() - chartFrom.getTime());
-  const grain: BucketGrain = spanMs > 48 * 3600 * 1000 ? 'day' : 'hour';
+  const grain: BucketGrain =
+    spanMs > 48 * 3600 * 1000
+      ? 'day'
+      : spanMs > 12 * 3600 * 1000
+        ? 'hour'
+        : spanMs > 2 * 3600 * 1000
+          ? '5m'
+          : 'minute';
 
   return {
     from: fromParsed,
@@ -53,6 +60,10 @@ export function parseStatsRange(query: { from?: string; to?: string } | undefine
     chartTo,
     grain,
   };
+}
+
+function formatMinuteBucket(date: Date): string {
+  return date.toISOString().replace('T', ' ').substring(0, 16);
 }
 
 function formatHourBucket(date: Date): string {
@@ -90,6 +101,32 @@ export function buildEmptyBuckets(range: ParsedStatsRange): { hour: string; coun
     return buckets.length > 0 ? buckets : [{ hour: formatDayBucket(range.chartTo), count: 0 }];
   }
 
+  if (range.grain === 'minute') {
+    const cursor = new Date(range.chartFrom);
+    cursor.setUTCSeconds(0, 0);
+    const end = new Date(range.chartTo);
+    let guard = 0;
+    while (cursor.getTime() <= end.getTime() && guard < 180) {
+      buckets.push({ hour: formatMinuteBucket(cursor), count: 0 });
+      cursor.setUTCMinutes(cursor.getUTCMinutes() + 1);
+      guard += 1;
+    }
+    return buckets.length > 0 ? buckets : [{ hour: formatMinuteBucket(range.chartTo), count: 0 }];
+  }
+
+  if (range.grain === '5m') {
+    const cursor = new Date(range.chartFrom);
+    cursor.setUTCMinutes(Math.floor(cursor.getUTCMinutes() / 5) * 5, 0, 0);
+    const end = new Date(range.chartTo);
+    let guard = 0;
+    while (cursor.getTime() <= end.getTime() && guard < 200) {
+      buckets.push({ hour: formatMinuteBucket(cursor), count: 0 });
+      cursor.setUTCMinutes(cursor.getUTCMinutes() + 5);
+      guard += 1;
+    }
+    return buckets.length > 0 ? buckets : [{ hour: formatMinuteBucket(range.chartTo), count: 0 }];
+  }
+
   const cursor = new Date(range.chartFrom);
   cursor.setUTCMinutes(0, 0, 0);
   const end = new Date(range.chartTo);
@@ -105,6 +142,12 @@ export function buildEmptyBuckets(range: ParsedStatsRange): { hour: string; coun
 export function bucketSql(column: string, grain: BucketGrain): string {
   if (grain === 'day') {
     return `to_char(date_trunc('day', ${column} AT TIME ZONE 'UTC'), 'YYYY-MM-DD')`;
+  }
+  if (grain === '5m') {
+    return `to_char(date_bin(INTERVAL '5 minutes', ${column} AT TIME ZONE 'UTC', TIMESTAMP '2000-01-01 00:00:00'), 'YYYY-MM-DD HH24:MI')`;
+  }
+  if (grain === 'minute') {
+    return `to_char(date_trunc('minute', ${column} AT TIME ZONE 'UTC'), 'YYYY-MM-DD HH24:MI')`;
   }
   return `to_char(date_trunc('hour', ${column} AT TIME ZONE 'UTC'), 'YYYY-MM-DD HH24:00')`;
 }

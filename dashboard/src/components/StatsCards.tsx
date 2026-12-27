@@ -56,11 +56,18 @@ export function StatsCards({ stats, systemStatus, expandedChart = false, rangeLa
   const maxCount = Math.max(...counts, 1);
   const chartHeight = expandedChart ? 140 : 48;
   const chartWidth = expandedChart ? 640 : 280;
-  const grain = stats.bucket === 'day' ? 'day' : 'hour';
+  const grain =
+    stats.bucket === 'day'
+      ? 'day'
+      : stats.bucket === '5m'
+        ? '5m'
+        : stats.bucket === 'minute'
+          ? 'minute'
+          : 'hour';
   const volumeLabel = !rangeLabel || rangeLabel === 'All time'
     ? 'Volume (Last 24h)'
     : `Volume (${rangeLabel})`;
-  const peakUnit = grain === 'day' ? '/day' : '/hr';
+  const peakUnit = grain === 'day' ? '/day' : grain === '5m' ? '/5m' : grain === 'minute' ? '/min' : '/hr';
 
   const points = events
     .map((h, i) => {
