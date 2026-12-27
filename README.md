@@ -94,7 +94,7 @@ As a rough baseline from a single-node **UpCloud VPS (4 vCPU, 8 GB RAM)** runnin
 
 ![15-minute load test on UpCloud 4 vCPU / 8 GB RAM VPS: 119,486 webhooks, 100% delivery rate, 0 dead letters](./docs/images/benchmark-4vcpu-8gb.png)
 
-Actual numbers vary with payload size, receiver latency, TLS overhead, database disk IOPS, transform scripts, and the number of ingest/worker replicas. See [`examples/stressTest`](./examples/stressTest/README.md) to benchmark your own deployment.
+Actual numbers vary with payload size, receiver latency, TLS overhead, database disk IOPS, transform scripts, and the number of ingest/worker replicas. See [`examples/stressTest`](./examples/stressTest/README.md) to benchmark your own deployment and [Performance & scaling](./docs/performance-and-scaling.md) for tuning and dedicated PostgreSQL/Redis hardware guidance.
 
 ---
 
@@ -202,6 +202,7 @@ npm run seed:sample
 | [SQL cron examples](./docs/cron-sql-examples.md) | Scheduled endpoint, cleanup, and abort jobs |
 | [Cron, retries & troubleshooting](./docs/cron-and-troubleshooting.md) | Retry timing, circuit breaker, and common fixes |
 | [Prometheus metrics](./docs/metrics.md) | Scrape key, metric catalog, and alert rules |
+| [Performance & scaling](./docs/performance-and-scaling.md) | Benchmarks, tuning levers, dedicated PostgreSQL/Redis hardware, and scaling guidance |
 | [HookRelay comparison](./docs/HookRelay-Comparison.md) | Where hookrelay stands out against other self-hosted gateways |
 | [Use cases](./docs/use-cases.md) | App X synchronous POST and other distinguishing workflows |
 

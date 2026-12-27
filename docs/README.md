@@ -24,6 +24,7 @@ Use this index to find the right guide. The main README describes product featur
 | [SQL cron examples](./cron-sql-examples.md) | Scheduled endpoint, cleanup, and abort jobs |
 | [Cron, retries & troubleshooting](./cron-and-troubleshooting.md) | Retry timing and common failures |
 | [Prometheus metrics](./metrics.md) | Scrape key, metric catalog, and alert rules |
+| [Performance & scaling](./performance-and-scaling.md) | Benchmarks, tuning levers, dedicated PostgreSQL/Redis hardware, and scaling roadmap |
 
 ## Deploy
 
