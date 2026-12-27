@@ -14,34 +14,55 @@ import {
 } from './Icons.tsx';
 import { TransformHelp } from './TransformHelp.tsx';
 
-const SCRIPT_TEMPLATES: { label: string; code: string; routerOnly?: boolean }[] = [
-  {
-    label: 'Filter & Drop',
-    code: `if (!matchField('status', 'eq', 'paid')) {\n  return { payload, decisions: { drop: true, reason: 'Only paid orders are forwarded' } };\n}\nreturn { payload };`,
-  },
-  {
-    label: 'Enrich Payload',
-    code: `return {\n  payload: {\n    ...payload,\n    forwarded_by: 'hookrelay',\n    source: source_name,\n    received_event_type: event_type,\n  },\n};`,
-  },
-  {
-    label: 'Reshape Fields',
-    code: `return {\n  payload: {\n    event: event_type,\n    email: getField('customer.email', null),\n    total: getField('total', 0),\n    first_sku: getField('items.0.sku', null),\n  },\n};`,
-  },
-  {
-    label: 'Modify Headers',
-    code: `return {\n  payload,\n  headers: {\n    ...headers,\n    'x-hookrelay-source': source_name,\n    'x-hookrelay-event': event_type || 'unknown',\n  },\n};`,
-  },
-  {
-    label: 'Route Decisions',
-    routerOnly: true,
-    code: `return {\n  payload,\n  decisions: {\n    include_endpoints: ['orders-receiver'],\n    delay_ms: 5000,\n    max_retries: 3,\n    dedupe_key: getField('id', event.id),\n  },\n};`,
-  },
-  {
-    label: 'Random Load Balance',
-    routerOnly: true,
-    code: `const endpoints = Array.isArray(router.endpoints) ? router.endpoints : [];\nif (endpoints.length === 0) {\n  return { payload };\n}\nconst selected = endpoints[Math.floor(Math.random() * endpoints.length)];\nreturn {\n  payload,\n  decisions: {\n    include_endpoints: [selected.id],\n  },\n};`,
-  },
-];
+interface ScriptTemplate {
+  label: string;
+  code: string;
+  routerOnly?: boolean;
+  order: number;
+}
+
+// Templates are loaded from examples/transforms/*.js at build time so the repo
+// stays the single source of truth for built-in transform examples.
+const RAW_TRANSFORM_MODULES = import.meta.glob('../../../examples/transforms/*.js', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+}) as Record<string, string>;
+
+function parseTransformTemplate(filePath: string, raw: string): ScriptTemplate {
+  const filename = filePath.split('/').pop() ?? filePath;
+  const fallbackLabel = filename.replace(/^\d+-/, '').replace(/\.js$/, '').replace(/-/g, ' ');
+  let label = fallbackLabel;
+  let routerOnly = false;
+  let order = 100;
+
+  const lines = raw.replace(/\r\n/g, '\n').split('\n');
+  let bodyStart = 0;
+  while (bodyStart < lines.length) {
+    const match = /^\/\/\s*@([a-zA-Z]+):\s*(.+)$/.exec(lines[bodyStart]);
+    if (!match) break;
+    const key = match[1].toLowerCase();
+    const value = match[2].trim();
+    if (key === 'label' && value) label = value;
+    else if (key === 'routeronly') routerOnly = value.toLowerCase() === 'true';
+    else if (key === 'order') {
+      const parsed = Number.parseInt(value, 10);
+      if (Number.isFinite(parsed)) order = parsed;
+    }
+    bodyStart++;
+  }
+
+  return {
+    label,
+    routerOnly,
+    order,
+    code: lines.slice(bodyStart).join('\n').trim(),
+  };
+}
+
+const SCRIPT_TEMPLATES: ScriptTemplate[] = Object.entries(RAW_TRANSFORM_MODULES)
+  .map(([path, raw]) => parseTransformTemplate(path, raw))
+  .sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
 
 interface RecentEventItem {
   id: string;

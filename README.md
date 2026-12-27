@@ -70,7 +70,8 @@ These are the operating controls that matter most when one source feeds receiver
 | Strength | What you get |
 |---|---|
 | **GET and POST in both directions** | Named sources can accept GET or POST and keep the original query string. Each destination can send GET or POST, including a bodyless GET to a tracking URL. |
-| **Router chooses destinations per event** | One router script can return `include_endpoints` or `exclude_endpoints` for that event, using endpoint ID, name, or URL. |
+| **Router chooses destinations per event** | One router script can return `include_endpoints` or `exclude_endpoints` for that event, using endpoint ID, name, or URL — including load balancing across `router.endpoints`. |
+| **Dynamic endpoints (per-event target URLs)** | Mark an endpoint as **Dynamic** (`dynamic: true`) so a router or endpoint transform can override its destination URL per event via `decisions.endpoint_urls` (authenticated events only). See [`examples/transforms`](./examples/transforms/README.md). |
 | **Per-endpoint concurrency and queue order** | Each destination can set its own in-flight limit and drain as FIFO, LIFO, or random. A slow partner can stay at a few concurrent requests while a faster internal service uses more slots. |
 | **Durable intake before the database** | An event is acknowledged only after it is stored on disk. If PostgreSQL is briefly unavailable, the local spool or WAL keeps the payload until drain succeeds. |
 | **Independent ingest and delivery scale** | Add ingest nodes behind a load balancer, each with its own WAL directory, and add remote workers when receivers are slow. Redis shares routing state and rate counters. |
@@ -162,6 +163,7 @@ node dist/index.js start
 
 ## Examples
 
+- [Transform script templates](./examples/transforms/README.md) loaded directly into the Dashboard Transform Editor (filtering, load balancing, dynamic endpoints)
 - [Importable example sets](./examples/import/README.md) for fan-out, join, transform, and delivery patterns
 - [Docker tester](./examples/exampleTest/run-docker.sh) that imports a set, sends payloads, and reports counts
 - [Stress test](./examples/stressTest/README.md) for load and latency checks

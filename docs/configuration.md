@@ -422,6 +422,59 @@ return {
 };
 ```
 
+### Dynamic endpoints (per-event target URLs)
+
+HookRelay lets a single endpoint act as a **dynamic destination** whose HTTP(S) target URL is chosen per event by a router or endpoint transform via `decisions.endpoint_urls`. This is useful for callback URLs, per-customer webhook fan-out, or multi-region routing without creating hundreds of static endpoints.
+
+**Requirements:**
+1. Enable **Dynamic** (`dynamic: true`) on the target endpoint (and attach it to the router). Batching is automatically disabled on dynamic endpoints so every event can hit its own URL.
+2. The incoming event must be **authenticated** — either a valid provider signature (`signature_valid = 1`) or a valid source auth token (`auth_token_valid = 1`). Unauthenticated events that attempt a URL override are parked as `transform_failed`.
+3. Return an absolute `http://` or `https://` URL keyed by `endpoint.id`. A common pattern is reading the target URL and its **own** credential from separate incoming headers (distinct from the source `authorization` header), then stripping both routing headers and replacing outbound `authorization`:
+
+```js
+const endpoints = Array.isArray(router.endpoints) ? router.endpoints : [];
+const dynamicTarget = endpoints.find((ep) => ep.dynamic);
+if (!dynamicTarget) {
+  return { payload, decisions: { drop: true, reason: 'No dynamic endpoint attached to router' } };
+}
+
+// Incoming headers (lowercased by HookRelay):
+//   authorization: Bearer <hookrelay-source-token>        (authenticates the source)
+//   x-target-url: https://tenant.example.com/webhook      (destination URL override)
+//   x-target-authorization: Bearer <endpoint-api-token>   (separate auth for destination)
+const targetUrl = (headers['x-target-url'] || '').trim();
+if (!targetUrl || (!targetUrl.startsWith('https://') && !targetUrl.startsWith('http://'))) {
+  return { payload, decisions: { drop: true, reason: 'Missing or invalid x-target-url header' } };
+}
+
+const outHeaders = { ...headers };
+delete outHeaders['x-target-url'];
+delete outHeaders['x-target-authorization'];
+
+const targetAuth = (headers['x-target-authorization'] || '').trim();
+if (targetAuth) {
+  outHeaders['authorization'] = targetAuth;
+} else {
+  // Never leak HookRelay's source auth token to the destination.
+  delete outHeaders['authorization'];
+}
+
+return {
+  payload,
+  headers: outHeaders,
+  decisions: {
+    include_endpoints: [dynamicTarget.id],
+    endpoint_urls: {
+      [dynamicTarget.id]: targetUrl,
+    },
+  },
+};
+```
+
+The Dashboard **Transform Editor** loads all built-in templates directly from [`examples/transforms/`](../examples/transforms/README.md) (including `07-dynamic-endpoint-url.js`).
+
+> **Security:** Private/internal HTTP(S) hosts are not blocked by default when overriding URLs via `decisions.endpoint_urls` — only grant transform authoring to trusted administrators, and validate untrusted payload values before building URLs.
+
 ### Security note
 
 Endpoint, cron, and playground custom headers are stored as **plain JSON in PostgreSQL** (not encrypted/masked) and returned by the API and in JSON exports/backups (`GET /api/endpoints/export`, `GET /api/backup/export`). Treat backups and admin access accordingly when placing receiver API keys or bearer tokens in Custom Headers.
