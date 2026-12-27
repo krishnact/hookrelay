@@ -1,0 +1,163 @@
+import { redisKeyPrefix, tryGetRedis } from './redis.js';
+
+interface L1Entry {
+  value: unknown;
+  expiresAt: number;
+}
+
+const DEFAULT_MAX_L1_ENTRIES = 2_000;
+const l1Store = new Map<string, L1Entry>();
+
+const CACHE_MISS_SENTINEL = '__hookrelay_cache_miss__';
+
+function getL1<T>(key: string): { hit: true; value: T } | { hit: false } {
+  const entry = l1Store.get(key);
+  if (!entry) return { hit: false };
+  if (Date.now() > entry.expiresAt) {
+    l1Store.delete(key);
+    return { hit: false };
+  }
+  // Refresh insertion order for simple LRU eviction
+  l1Store.delete(key);
+  l1Store.set(key, entry);
+  return { hit: true, value: entry.value as T };
+}
+
+function setL1(key: string, value: unknown, ttlMs: number, maxEntries = DEFAULT_MAX_L1_ENTRIES): void {
+  if (ttlMs <= 0) return;
+  if (l1Store.has(key)) l1Store.delete(key);
+  while (l1Store.size >= maxEntries) {
+    const oldest = l1Store.keys().next().value;
+    if (oldest === undefined) break;
+    l1Store.delete(oldest);
+  }
+  l1Store.set(key, { value, expiresAt: Date.now() + ttlMs });
+}
+
+export function clearL1ByPrefix(prefix: string): void {
+  for (const key of l1Store.keys()) {
+    if (key.startsWith(prefix)) {
+      l1Store.delete(key);
+    }
+  }
+}
+
+export function clearAllL1Cache(): void {
+  l1Store.clear();
+}
+
+export async function getRedisCacheVersion(scope: string): Promise<string> {
+  const redis = tryGetRedis();
+  if (!redis) return '0';
+  try {
+    return (await redis.get(`${redisKeyPrefix()}:${scope}`)) ?? '0';
+  } catch {
+    return '0';
+  }
+}
+
+async function bumpRedisCacheVersion(scope: string): Promise<void> {
+  const redis = tryGetRedis();
+  if (!redis) return;
+  try {
+    await redis.incr(`${redisKeyPrefix()}:${scope}`);
+  } catch (err) {
+    console.warn(`[hookrelay-cache] Failed to bump version ${scope}: ${(err as Error).message}`);
+  }
+}
+
+export interface CachedFetchOptions<T> {
+  l1Key: string;
+  l1TtlMs?: number;
+  redisVersionScope?: string;
+  redisKeyForVersion?: (version: string) => string;
+  redisTtlSec?: number;
+  negativeTtlSec?: number;
+  maxL1Entries?: number;
+  loader: () => Promise<T>;
+}
+
+/**
+ * Two-tier L1 (bounded in-memory TTL) + Redis version-keyed cache helper.
+ * Caches null/missing values for a shorter negative TTL to blunt 404 floods,
+ * and always falls back cleanly to loader() when Redis is unavailable.
+ */
+export async function cachedFetch<T>(opts: CachedFetchOptions<T>): Promise<T> {
+  const l1TtlMs = opts.l1TtlMs ?? 3_000;
+  const maxEntries = opts.maxL1Entries ?? DEFAULT_MAX_L1_ENTRIES;
+
+  if (l1TtlMs > 0) {
+    const l1 = getL1<T>(opts.l1Key);
+    if (l1.hit) return l1.value;
+  }
+
+  const redis = tryGetRedis();
+  let versionedKey: string | null = null;
+  if (redis && opts.redisVersionScope && opts.redisKeyForVersion) {
+    try {
+      const version = (await redis.get(`${redisKeyPrefix()}:${opts.redisVersionScope}`)) ?? '0';
+      versionedKey = `${redisKeyPrefix()}:${opts.redisKeyForVersion(version)}`;
+      const raw = await redis.get(versionedKey);
+      if (raw !== null) {
+        const value = (raw === CACHE_MISS_SENTINEL ? null : (JSON.parse(raw) as T)) as T;
+        const negMs = Math.min(l1TtlMs, (opts.negativeTtlSec ?? 5) * 1000);
+        setL1(opts.l1Key, value, value === null ? negMs : l1TtlMs, maxEntries);
+        return value;
+      }
+    } catch {
+      versionedKey = null;
+    }
+  }
+
+  const loaded = await opts.loader();
+  const isMiss = loaded === null || loaded === undefined;
+  const ttlSec = isMiss ? (opts.negativeTtlSec ?? 5) : (opts.redisTtlSec ?? 60);
+  const localTtlMs = isMiss ? Math.min(l1TtlMs, ttlSec * 1000) : l1TtlMs;
+
+  if (redis && versionedKey && ttlSec > 0) {
+    try {
+      await redis.set(
+        versionedKey,
+        isMiss ? CACHE_MISS_SENTINEL : JSON.stringify(loaded),
+        'EX',
+        ttlSec,
+      );
+    } catch {
+      // Fail open
+    }
+  }
+
+  setL1(opts.l1Key, loaded, localTtlMs, maxEntries);
+  return loaded;
+}
+
+// ─── Domain-specific invalidation helpers ─────────────────────────────────────
+
+export async function invalidateWebhookTargetCache(): Promise<void> {
+  clearL1ByPrefix('wstarget:');
+  clearL1ByPrefix('ws:');
+  await bumpRedisCacheVersion('wsver:global');
+}
+
+export async function invalidateSourceMetadataCache(workspaceId: string): Promise<void> {
+  clearL1ByPrefix(`src:${workspaceId}:`);
+  await bumpRedisCacheVersion(`srcver:${workspaceId}`);
+}
+
+export async function invalidateOrgDomainCache(): Promise<void> {
+  clearL1ByPrefix('orgdom:');
+  await bumpRedisCacheVersion('orgver:global');
+}
+
+export async function invalidatePoolMatchCache(organizationId: string): Promise<void> {
+  clearL1ByPrefix(`poolmatch:${organizationId}:`);
+  await bumpRedisCacheVersion(`poolver:${organizationId}`);
+}
+
+export function getL1CacheEntry<T>(key: string): { hit: true; value: T } | { hit: false } {
+  return getL1<T>(key);
+}
+
+export function setL1CacheEntry(key: string, value: unknown, ttlMs: number, maxEntries = DEFAULT_MAX_L1_ENTRIES): void {
+  setL1(key, value, ttlMs, maxEntries);
+}

@@ -3,8 +3,17 @@ import type { Pool, PoolClient } from 'pg';
 import { computeFirstEligibleAt } from './delivery/delay.js';
 import { matchesEventFilter } from './ingestion/parser.js';
 import { redisKeyPrefix, tryGetRedis } from './redis.js';
+import { clearL1ByPrefix, getL1CacheEntry, setL1CacheEntry } from './cache.js';
 
 const ROUTE_CACHE_TTL_SEC = 60;
+const ROUTE_L1_MAX_ENTRIES = 2_000;
+
+function getRouteL1TtlMs(): number {
+  const raw = process.env.ROUTE_L1_CACHE_MS;
+  if (raw === undefined || raw === '') return 3_000;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 3_000;
+}
 
 export interface RouteMatch {
   router_id: string;
@@ -43,6 +52,7 @@ function cacheKey(workspaceId: string, sourceId: string, version: string): strin
 }
 
 export async function invalidateRouteCache(workspaceId: string): Promise<void> {
+  clearL1ByPrefix(`route:${workspaceId}:`);
   const redis = tryGetRedis();
   if (!redis) return;
   try {
@@ -91,20 +101,34 @@ export async function loadSourceRoutes(
   workspaceId: string,
   sourceId: string,
 ): Promise<RouteMatch[]> {
+  const l1TtlMs = getRouteL1TtlMs();
+  const l1Key = `route:${workspaceId}:${sourceId}`;
+  if (l1TtlMs > 0) {
+    const l1 = getL1CacheEntry<RouteMatch[]>(l1Key);
+    if (l1.hit) return l1.value;
+  }
+
   const redis = tryGetRedis();
   if (redis) {
     try {
       const version = (await redis.get(versionKey(workspaceId))) ?? '0';
       const cached = await redis.get(cacheKey(workspaceId, sourceId, version));
-      if (cached) return JSON.parse(cached) as RouteMatch[];
+      if (cached) {
+        const parsed = JSON.parse(cached) as RouteMatch[];
+        if (l1TtlMs > 0) setL1CacheEntry(l1Key, parsed, l1TtlMs, ROUTE_L1_MAX_ENTRIES);
+        return parsed;
+      }
       const routes = await loadRoutesFromDb(db, workspaceId, sourceId);
       await redis.set(cacheKey(workspaceId, sourceId, version), JSON.stringify(routes), 'EX', ROUTE_CACHE_TTL_SEC);
+      if (l1TtlMs > 0) setL1CacheEntry(l1Key, routes, l1TtlMs, ROUTE_L1_MAX_ENTRIES);
       return routes;
     } catch (err) {
       console.warn(`[hookrelay-route] Redis route cache miss/fallback: ${(err as Error).message}`);
     }
   }
-  return loadRoutesFromDb(db, workspaceId, sourceId);
+  const routes = await loadRoutesFromDb(db, workspaceId, sourceId);
+  if (l1TtlMs > 0) setL1CacheEntry(l1Key, routes, l1TtlMs, ROUTE_L1_MAX_ENTRIES);
+  return routes;
 }
 
 export function filterRoutesForEvent(routes: RouteMatch[], eventType: string | null): RouteMatch[] {

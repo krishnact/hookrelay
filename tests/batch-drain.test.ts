@@ -7,6 +7,7 @@ import type { SpoolEnvelope } from '../src/ingestion/spool.js';
 import { WebhookSpool } from '../src/ingestion/spool.js';
 import { SegmentedWal } from '../src/ingestion/wal.js';
 import { drainEnvelopeBatchToPostgres } from '../src/ingestion/batch-drain.js';
+import { clearAllL1Cache } from '../src/cache.js';
 
 const mockClientQuery = vi.fn();
 const mockWithTransaction = vi.fn(async (fn: (client: PoolClient) => Promise<unknown>) =>
@@ -67,6 +68,7 @@ function makeEnvelope(id: string, overrides: Partial<SpoolEnvelope> = {}): Spool
 describe('Micro-batched WAL and spool drain (Issue 01)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    clearAllL1Cache();
   });
 
   it('batches workspace/source lookup, inserts accepted events via unnest(), and emits one pg_notify', async () => {

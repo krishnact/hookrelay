@@ -12,6 +12,7 @@ import {
   type Organization,
 } from '../organizations.js';
 import { invalidateRouteCache } from '../routing.js';
+import { invalidatePoolMatchCache } from '../cache.js';
 import { getSmtpConfig, sendInvitationEmail } from '../smtp.js';
 
 const updateOrgSchema = z.object({
@@ -537,6 +538,7 @@ export const organizationRoutes: FastifyPluginAsync = async (fastify) => {
       ],
     );
     await invalidateRouteCache(org.id);
+    await invalidatePoolMatchCache(org.id);
     await recordRequestAudit(db, request, {
       action: 'pool.subscription.create',
       targetOrganizationId: org.id,
@@ -569,6 +571,7 @@ export const organizationRoutes: FastifyPluginAsync = async (fastify) => {
         return reply.status(404).send({ error: 'Pool subscription not found.' });
       }
       await invalidateRouteCache(org.id);
+      await invalidatePoolMatchCache(org.id);
       await recordRequestAudit(db, request, {
         action: 'pool.subscription.delete',
         targetOrganizationId: org.id,

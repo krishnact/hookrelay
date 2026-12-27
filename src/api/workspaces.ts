@@ -10,6 +10,7 @@ import {
 import { DEFAULT_ORG_ID } from '../organizations.js';
 import { ensureDefaultRouter } from '../default-router.js';
 import { recordRequestAudit } from '../audit.js';
+import { invalidateWebhookTargetCache } from '../cache.js';
 
 const createWorkspaceSchema = z.object({
   slug: z
@@ -108,6 +109,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify) => {
       );
       await ensureDefaultRouter(db, id, orgId);
       invalidateWorkspaceCache();
+      await invalidateWebhookTargetCache();
       await recordRequestAudit(db, request, {
         action: 'workspace.create',
         resourceType: 'workspace',
@@ -164,6 +166,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify) => {
     params.push(ws.id);
     await db.query(`UPDATE workspaces SET ${sets.join(', ')} WHERE id = $${idx}`, params);
     invalidateWorkspaceCache();
+    await invalidateWebhookTargetCache();
     await recordRequestAudit(db, request, {
       action: 'workspace.update',
       resourceType: 'workspace',
@@ -193,6 +196,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify) => {
 
     await db.query('DELETE FROM workspaces WHERE id = $1', [ws.id]);
     invalidateWorkspaceCache();
+    await invalidateWebhookTargetCache();
     await recordRequestAudit(db, request, {
       action: 'workspace.delete',
       resourceType: 'workspace',

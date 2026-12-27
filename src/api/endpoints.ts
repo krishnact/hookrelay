@@ -9,6 +9,7 @@ import { parseArtifactName, parseArtifactNotes } from '../artifact-meta.js';
 import { attachEndpointToDefaultRouter, type Queryable } from '../default-router.js';
 import { DOMAIN_ID_REGEX } from '../config/schema.js';
 import { invalidateRouteCache } from '../routing.js';
+import { invalidatePoolMatchCache } from '../cache.js';
 
 function parseInitialDelayMs(
   raw: unknown,
@@ -481,6 +482,7 @@ export const endpointRoutes: FastifyPluginAsync = async (fastify) => {
     const result = await importPortableEndpoints(db, ws.id, list, defaults);
     if (result.created > 0 || result.updated > 0) {
       await invalidateRouteCache(ws.id);
+      await invalidatePoolMatchCache(ws.organization_id);
     }
     return { success: true, ...result };
   });
@@ -691,6 +693,7 @@ export const endpointRoutes: FastifyPluginAsync = async (fastify) => {
     invalidateTransformScript(transformScript);
 
     await attachEndpointToDefaultRouter(db, ws.id, id);
+    await invalidatePoolMatchCache(ws.organization_id);
     const created = await db.query(
       `SELECT e.*, o.domain_id AS domain_id
        FROM endpoints e
@@ -874,6 +877,7 @@ export const endpointRoutes: FastifyPluginAsync = async (fastify) => {
     invalidateTransformScript(existing.transform_script);
     invalidateTransformScript(nextTransformScript);
     await invalidateRouteCache(ws.id);
+    await invalidatePoolMatchCache(ws.organization_id);
 
     const updated = await db.query(
       `SELECT e.*, o.domain_id AS domain_id
@@ -906,6 +910,7 @@ export const endpointRoutes: FastifyPluginAsync = async (fastify) => {
     await db.query('DELETE FROM endpoints WHERE id = $1', [id]);
     invalidateTransformScript(existing.transform_script);
     await invalidateRouteCache(ws.id);
+    await invalidatePoolMatchCache(ws.organization_id);
     return { success: true };
   });
 

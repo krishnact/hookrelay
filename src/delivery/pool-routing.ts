@@ -2,6 +2,7 @@ import { nanoid } from 'nanoid';
 import type { Pool, PoolClient } from 'pg';
 import { ensureDefaultRouter } from '../default-router.js';
 import { computeFirstEligibleAt } from './delay.js';
+import { cachedFetch } from '../cache.js';
 
 type Queryable = Pool | PoolClient;
 
@@ -104,14 +105,24 @@ export async function routeCommonPoolEvent(
     return { status: 'unrouted', note, createdEventIds: [], createdDeliveryIds: [] };
   }
 
-  const orgRes = await db.query<{ id: string; slug: string; status: string; is_site_admin: number }>(
-    `SELECT id, slug, status, is_site_admin
-     FROM organizations
-     WHERE LOWER(domain_id) = $1
-     LIMIT 1`,
-    [domainId],
-  );
-  const targetOrg = orgRes.rows[0];
+  const targetOrg = await cachedFetch<{ id: string; slug: string; status: string; is_site_admin: number } | null>({
+    l1Key: `orgdom:${domainId}`,
+    l1TtlMs: 3_000,
+    redisVersionScope: 'orgver:global',
+    redisKeyForVersion: (v) => `orgdom:${domainId}:${v}`,
+    redisTtlSec: 120,
+    negativeTtlSec: 5,
+    loader: async () => {
+      const orgRes = await db.query<{ id: string; slug: string; status: string; is_site_admin: number }>(
+        `SELECT id, slug, status, is_site_admin
+         FROM organizations
+         WHERE LOWER(domain_id) = $1
+         LIMIT 1`,
+        [domainId],
+      );
+      return orgRes.rows[0] ?? null;
+    },
+  });
   if (!targetOrg) {
     const note = `Unknown organization domain_id "${domainId}".`;
     await updatePoolEventStatus(db, input.poolEventId, 'unrouted', note);
@@ -131,60 +142,69 @@ export async function routeCommonPoolEvent(
   }
 
   // Match explicit subscriptions + any active endpoint in the target organization registered for event_type
-  // (spanning all house-cleaning workspaces inside targetOrg).
-  const matchedMap = new Map<string, MatchedPoolEndpoint>();
+  // (spanning all house-cleaning workspaces inside targetOrg), cached under poolver:<orgId>.
+  const matched = await cachedFetch<MatchedPoolEndpoint[]>({
+    l1Key: `poolmatch:${targetOrg.id}:${input.poolSourceId}:${eventType}`,
+    l1TtlMs: 3_000,
+    redisVersionScope: `poolver:${targetOrg.id}`,
+    redisKeyForVersion: (v) => `poolmatch:${input.poolSourceId}:${targetOrg.id}:${eventType}:${v}`,
+    redisTtlSec: 60,
+    loader: async () => {
+      const matchedMap = new Map<string, MatchedPoolEndpoint>();
 
-  const explicitSubs = await db.query<{
-    endpoint_id: string | null;
-    router_id: string | null;
-    ep_id: string | null;
-    workspace_id: string | null;
-    initial_delay_ms: number | null;
-  }>(
-    `SELECT ps.endpoint_id, ps.router_id, e.id AS ep_id, e.workspace_id, e.initial_delay_ms
-     FROM organization_pool_subscriptions ps
-     LEFT JOIN endpoints e ON e.id = ps.endpoint_id AND e.organization_id = $2 AND e.active = 1
-     WHERE ps.pool_source_id = $1
-       AND ps.organization_id = $2
-       AND ps.event_type = $3
-       AND ps.active = 1`,
-    [input.poolSourceId, targetOrg.id, eventType],
-  );
-  for (const row of explicitSubs.rows) {
-    if (row.ep_id && row.workspace_id) {
-      matchedMap.set(row.ep_id, {
-        endpoint_id: row.ep_id,
-        workspace_id: row.workspace_id,
-        router_id: row.router_id ?? null,
-        initial_delay_ms: Number(row.initial_delay_ms ?? 0),
-      });
-    }
-  }
+      const explicitSubs = await db.query<{
+        endpoint_id: string | null;
+        router_id: string | null;
+        ep_id: string | null;
+        workspace_id: string | null;
+        initial_delay_ms: number | null;
+      }>(
+        `SELECT ps.endpoint_id, ps.router_id, e.id AS ep_id, e.workspace_id, e.initial_delay_ms
+         FROM organization_pool_subscriptions ps
+         LEFT JOIN endpoints e ON e.id = ps.endpoint_id AND e.organization_id = $2 AND e.active = 1
+         WHERE ps.pool_source_id = $1
+           AND ps.organization_id = $2
+           AND ps.event_type = $3
+           AND ps.active = 1`,
+        [input.poolSourceId, targetOrg.id, eventType],
+      );
+      for (const row of explicitSubs.rows) {
+        if (row.ep_id && row.workspace_id) {
+          matchedMap.set(row.ep_id, {
+            endpoint_id: row.ep_id,
+            workspace_id: row.workspace_id,
+            router_id: row.router_id ?? null,
+            initial_delay_ms: Number(row.initial_delay_ms ?? 0),
+          });
+        }
+      }
 
-  const byEventType = await db.query<{
-    id: string;
-    workspace_id: string;
-    initial_delay_ms: number;
-  }>(
-    `SELECT id, workspace_id, initial_delay_ms
-     FROM endpoints
-     WHERE organization_id = $1
-       AND event_type = $2
-       AND active = 1`,
-    [targetOrg.id, eventType],
-  );
-  for (const row of byEventType.rows) {
-    if (!matchedMap.has(row.id)) {
-      matchedMap.set(row.id, {
-        endpoint_id: row.id,
-        workspace_id: row.workspace_id,
-        router_id: null,
-        initial_delay_ms: Number(row.initial_delay_ms ?? 0),
-      });
-    }
-  }
+      const byEventType = await db.query<{
+        id: string;
+        workspace_id: string;
+        initial_delay_ms: number;
+      }>(
+        `SELECT id, workspace_id, initial_delay_ms
+         FROM endpoints
+         WHERE organization_id = $1
+           AND event_type = $2
+           AND active = 1`,
+        [targetOrg.id, eventType],
+      );
+      for (const row of byEventType.rows) {
+        if (!matchedMap.has(row.id)) {
+          matchedMap.set(row.id, {
+            endpoint_id: row.id,
+            workspace_id: row.workspace_id,
+            router_id: null,
+            initial_delay_ms: Number(row.initial_delay_ms ?? 0),
+          });
+        }
+      }
 
-  const matched = [...matchedMap.values()];
+      return [...matchedMap.values()];
+    },
+  });
   if (matched.length === 0) {
     const note = `No active endpoints for domain_id "${domainId}" and event_type "${eventType}".`;
     await updatePoolEventStatus(db, input.poolEventId, 'unrouted', note);

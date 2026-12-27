@@ -22,6 +22,7 @@ import {
   type OrganizationDbRow,
 } from '../organizations.js';
 import { invalidateRouteCache } from '../routing.js';
+import { invalidateOrgDomainCache, invalidateWebhookTargetCache } from '../cache.js';
 import { getSmtpPublicConfig, saveSmtpConfig, smtpSettingsSchema, testSmtpConnection } from '../smtp.js';
 import { invalidateWorkspaceCache } from '../workspaces.js';
 
@@ -201,6 +202,8 @@ export const adminRoutes: FastifyPluginAsync = async (fastify) => {
     }
 
     invalidateOrganizationCache();
+    await invalidateOrgDomainCache();
+    await invalidateWebhookTargetCache();
     await invalidateRouteCache(existing.id);
 
     if (nextStatus === 'suspended') {
@@ -246,6 +249,8 @@ export const adminRoutes: FastifyPluginAsync = async (fastify) => {
     await db.query('DELETE FROM organizations WHERE id = $1', [existing.id]);
     invalidateOrganizationCache();
     invalidateWorkspaceCache();
+    await invalidateOrgDomainCache();
+    await invalidateWebhookTargetCache();
     await recordRequestAudit(db, request, {
       action: 'organization.delete',
       targetOrganizationId: null,

@@ -12,6 +12,7 @@ import { requireWorkspace } from '../workspaces.js';
 import { parseArtifactNotes } from '../artifact-meta.js';
 import { attachSourceToDefaultRouter, type Queryable } from '../default-router.js';
 import { invalidateRouteCache } from '../routing.js';
+import { invalidateSourceMetadataCache } from '../cache.js';
 import { toIsoTimestamp } from '../timestamps.js';
 
 const createSourceSchema = z.object({
@@ -366,6 +367,7 @@ export const sourceRoutes: FastifyPluginAsync = async (fastify) => {
     }
 
     await attachSourceToDefaultRouter(db, ws.id, id);
+    await invalidateSourceMetadataCache(ws.id);
     const created = await db.query<SourceRow>(`${SOURCE_SELECT_SQL} WHERE s.id = $1`, [id]);
     return reply.status(201).send(serializeSource(created.rows[0]));
   });
@@ -443,6 +445,7 @@ export const sourceRoutes: FastifyPluginAsync = async (fastify) => {
       throw err;
     }
 
+    await invalidateSourceMetadataCache(ws.id);
     const updated = await db.query<SourceRow>(`${SOURCE_SELECT_SQL} WHERE s.id = $1`, [id]);
     return serializeSource(updated.rows[0]);
   });
@@ -489,6 +492,7 @@ export const sourceRoutes: FastifyPluginAsync = async (fastify) => {
 
     await db.query('DELETE FROM sources WHERE id = $1', [id]);
     await invalidateRouteCache(ws.id);
+    await invalidateSourceMetadataCache(ws.id);
     return {
       success: true,
       detached_endpoints: Number(epCountRes.rows[0]?.count ?? 0),

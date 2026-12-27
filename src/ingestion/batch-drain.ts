@@ -11,6 +11,8 @@ import type { EndpointRateLimiter } from '../delivery/rate-limiter.js';
 import { deliveryEvents } from '../delivery/worker.js';
 import { broadcastSSE, notifyDashboardEventNew } from '../api/sse.js';
 import { metrics } from '../metrics.js';
+import { getL1CacheEntry, setL1CacheEntry } from '../cache.js';
+import { redisKeyPrefix, tryGetRedis } from '../redis.js';
 
 export type DrainOutcome = 'accepted' | 'rejected';
 export type BatchDrainHandler = (envelopes: SpoolEnvelope[]) => Promise<DrainOutcome[]>;
@@ -91,6 +93,11 @@ interface InsertedEventMeta {
   deliveryCount: number;
 }
 
+const WORKSPACE_CACHE_TTL_MS = 5_000;
+const SOURCE_CACHE_TTL_MS = 3_000;
+const WORKSPACE_REDIS_TTL_SEC = 300;
+const SOURCE_REDIS_TTL_SEC = 60;
+
 async function resolveWorkspaces(
   db: Pool,
   keys: string[],
@@ -99,21 +106,76 @@ async function resolveWorkspaces(
   const map = new Map<string, WorkspaceRow>();
   if (uniqueKeys.length === 0) return map;
 
+  const missing: string[] = [];
+  for (const key of uniqueKeys) {
+    const hit = getL1CacheEntry<WorkspaceRow | null>(`ws:${key}`);
+    if (hit.hit) {
+      if (hit.value) map.set(key, hit.value);
+    } else {
+      missing.push(key);
+    }
+  }
+  if (missing.length === 0) return map;
+
+  const redis = tryGetRedis();
+  let wsVersion = '0';
+  const dbMissing: string[] = [];
+  if (redis) {
+    try {
+      wsVersion = (await redis.get(`${redisKeyPrefix()}:wsver:global`)) ?? '0';
+      const redisKeys = missing.map((k) => `${redisKeyPrefix()}:ws:${k}:${wsVersion}`);
+      const values = await redis.mget(...redisKeys);
+      for (let i = 0; i < missing.length; i++) {
+        const raw = values[i];
+        if (raw !== null && raw !== undefined) {
+          const parsed = raw === '__miss__' ? null : (JSON.parse(raw) as WorkspaceRow);
+          setL1CacheEntry(`ws:${missing[i]}`, parsed, parsed ? WORKSPACE_CACHE_TTL_MS : 2_000);
+          if (parsed) map.set(missing[i], parsed);
+        } else {
+          dbMissing.push(missing[i]);
+        }
+      }
+    } catch {
+      dbMissing.push(...missing);
+    }
+  } else {
+    dbMissing.push(...missing);
+  }
+
+  if (dbMissing.length === 0) return map;
+
   const res = await db.query<WorkspaceRow>(
     `SELECT id, slug, organization_id
      FROM workspaces
      WHERE LOWER(id) = ANY($1::text[])
         OR (organization_id = 'org_default' AND LOWER(slug) = ANY($1::text[]))`,
-    [uniqueKeys],
+    [dbMissing],
   );
+  const found = new Map<string, WorkspaceRow>();
   // Index by LOWER(id) first, then default-org LOWER(slug) without overriding explicit ID matches.
   for (const row of res.rows) {
-    map.set(row.id.toLowerCase(), row);
+    found.set(row.id.toLowerCase(), row);
   }
   for (const row of res.rows) {
     if (row.organization_id === 'org_default') {
       const slugKey = row.slug.toLowerCase();
-      if (!map.has(slugKey)) map.set(slugKey, row);
+      if (!found.has(slugKey)) found.set(slugKey, row);
+    }
+  }
+
+  for (const key of dbMissing) {
+    const row = found.get(key) ?? null;
+    if (row) map.set(key, row);
+    setL1CacheEntry(`ws:${key}`, row, row ? WORKSPACE_CACHE_TTL_MS : 2_000);
+    if (redis) {
+      redis
+        .set(
+          `${redisKeyPrefix()}:ws:${key}:${wsVersion}`,
+          row ? JSON.stringify(row) : '__miss__',
+          'EX',
+          row ? WORKSPACE_REDIS_TTL_SEC : 5,
+        )
+        .catch(() => {});
     }
   }
   return map;
@@ -124,19 +186,64 @@ async function resolveSources(
   pairs: Array<{ workspaceId: string; sourceName: string }>,
 ): Promise<Map<string, Source>> {
   const seen = new Set<string>();
-  const wsIds: string[] = [];
-  const names: string[] = [];
+  const uniquePairs: Array<{ workspaceId: string; sourceName: string; key: string }> = [];
   for (const p of pairs) {
     const key = `${p.workspaceId}\0${p.sourceName}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    wsIds.push(p.workspaceId);
-    names.push(p.sourceName);
+    uniquePairs.push({ ...p, key });
   }
 
   const map = new Map<string, Source>();
-  if (wsIds.length === 0) return map;
+  if (uniquePairs.length === 0) return map;
 
+  const missing: Array<{ workspaceId: string; sourceName: string; key: string }> = [];
+  for (const p of uniquePairs) {
+    const hit = getL1CacheEntry<Source | null>(`src:${p.workspaceId}:${p.sourceName}`);
+    if (hit.hit) {
+      if (hit.value) map.set(p.key, hit.value);
+    } else {
+      missing.push(p);
+    }
+  }
+  if (missing.length === 0) return map;
+
+  const redis = tryGetRedis();
+  const wsVersions = new Map<string, string>();
+  const dbMissing: Array<{ workspaceId: string; sourceName: string; key: string }> = [];
+  if (redis) {
+    try {
+      const uniqueWs = [...new Set(missing.map((m) => m.workspaceId))];
+      const verVals = await redis.mget(...uniqueWs.map((id) => `${redisKeyPrefix()}:srcver:${id}`));
+      for (let i = 0; i < uniqueWs.length; i++) {
+        wsVersions.set(uniqueWs[i], verVals[i] ?? '0');
+      }
+      const redisKeys = missing.map(
+        (m) => `${redisKeyPrefix()}:src:${m.workspaceId}:${m.sourceName}:${wsVersions.get(m.workspaceId) ?? '0'}`,
+      );
+      const cachedVals = await redis.mget(...redisKeys);
+      for (let i = 0; i < missing.length; i++) {
+        const raw = cachedVals[i];
+        const m = missing[i];
+        if (raw !== null && raw !== undefined) {
+          const parsed = raw === '__miss__' ? null : (JSON.parse(raw) as Source);
+          setL1CacheEntry(`src:${m.workspaceId}:${m.sourceName}`, parsed, parsed ? SOURCE_CACHE_TTL_MS : 2_000);
+          if (parsed) map.set(m.key, parsed);
+        } else {
+          dbMissing.push(m);
+        }
+      }
+    } catch {
+      dbMissing.push(...missing);
+    }
+  } else {
+    dbMissing.push(...missing);
+  }
+
+  if (dbMissing.length === 0) return map;
+
+  const wsIds = dbMissing.map((m) => m.workspaceId);
+  const names = dbMissing.map((m) => m.sourceName);
   const res = await db.query<Source>(
     `SELECT s.*
      FROM sources s
@@ -145,8 +252,26 @@ async function resolveSources(
      WHERE s.active = 1`,
     [wsIds, names],
   );
+  const found = new Map<string, Source>();
   for (const row of res.rows) {
-    map.set(`${row.workspace_id}\0${row.name}`, row);
+    found.set(`${row.workspace_id}\0${row.name}`, row);
+  }
+
+  for (const m of dbMissing) {
+    const row = found.get(m.key) ?? null;
+    if (row) map.set(m.key, row);
+    setL1CacheEntry(`src:${m.workspaceId}:${m.sourceName}`, row, row ? SOURCE_CACHE_TTL_MS : 2_000);
+    if (redis) {
+      const ver = wsVersions.get(m.workspaceId) ?? '0';
+      redis
+        .set(
+          `${redisKeyPrefix()}:src:${m.workspaceId}:${m.sourceName}:${ver}`,
+          row ? JSON.stringify(row) : '__miss__',
+          'EX',
+          row ? SOURCE_REDIS_TTL_SEC : 5,
+        )
+        .catch(() => {});
+    }
   }
   return map;
 }

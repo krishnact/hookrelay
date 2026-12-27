@@ -12,6 +12,7 @@ import { MAX_INITIAL_DELAY_MS } from '../delivery/delay.js';
 import { parseArtifactName, parseArtifactNotes } from '../artifact-meta.js';
 import { attachEndpointToDefaultRouter, attachSourceToDefaultRouter, ensureDefaultRouter } from '../default-router.js';
 import { invalidateRouteCache } from '../routing.js';
+import { invalidatePoolMatchCache, invalidateSourceMetadataCache } from '../cache.js';
 import { parseTransformFailurePolicy } from '../delivery/transform-failure.js';
 import { parseKafkaReplyTopic } from '../delivery/kafka-reply.js';
 import { invalidateTransformCache, validateDynamicEndpointUrl } from '../delivery/transform.js';
@@ -765,6 +766,8 @@ export const backupRoutes: FastifyPluginAsync = async (fastify) => {
 
     invalidateAuthTokenCache();
     await invalidateRouteCache(ws.id);
+    await invalidateSourceMetadataCache(ws.id);
+    await invalidatePoolMatchCache(ws.organization_id);
     invalidateTransformCache();
     if (summary.settings > 0) {
       const next = await getDeliverySettings(db, fastify.hookrelayConfig?.delivery).catch(() => null);
