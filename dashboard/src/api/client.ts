@@ -550,4 +550,47 @@ export const api = {
   getTransformSettings: () => request('/api/admin/transform-settings'),
   saveTransformSettings: (data: Record<string, any>) =>
     request('/api/admin/transform-settings', { method: 'PUT', body: JSON.stringify(data) }),
+
+  // Custom Events Table Columns
+  getEventColumns: (params: { organization_id?: string; source_name?: string; event_type?: string } = {}) => {
+    const sp = new URLSearchParams();
+    if (params.organization_id) sp.set('organization_id', params.organization_id);
+    if (params.source_name) sp.set('source_name', params.source_name);
+    if (params.event_type) sp.set('event_type', params.event_type);
+    const qs = sp.toString();
+    return request(`/api/event-columns${qs ? `?${qs}` : ''}`);
+  },
+  createEventColumn: (data: {
+    organization_id?: string | null;
+    source_name?: string | null;
+    event_type?: string | null;
+    column_key?: string;
+    label: string;
+    payload_path: string;
+    enabled?: boolean;
+    sort_order?: number;
+    default_width?: number | null;
+  }) => request('/api/event-columns', { method: 'POST', body: JSON.stringify(data) }),
+  updateEventColumn: (
+    id: string,
+    data: {
+      organization_id?: string | null;
+      source_name?: string | null;
+      event_type?: string | null;
+      column_key?: string;
+      label?: string;
+      payload_path?: string;
+      enabled?: boolean;
+      sort_order?: number;
+      default_width?: number | null;
+    },
+  ) => request(`/api/event-columns/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteEventColumn: (id: string) =>
+    request(`/api/event-columns/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  exportEventColumns: (organizationId?: string) => {
+    const qs = organizationId ? `?organization_id=${encodeURIComponent(organizationId)}` : '';
+    return request(`/api/event-columns/export${qs}`);
+  },
+  importEventColumns: (data: { mode?: 'merge' | 'replace'; columns: any[] }) =>
+    request('/api/event-columns/import', { method: 'POST', body: JSON.stringify(data) }),
 };

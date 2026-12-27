@@ -472,6 +472,25 @@ CREATE TABLE IF NOT EXISTS user_saved_filters (
 
 CREATE INDEX IF NOT EXISTS idx_user_saved_filters_owner ON user_saved_filters(owner_key, workspace_id, updated_at DESC);
 
+-- Custom Events table columns extracting payload fields (NULL scope = wildcard for all)
+CREATE TABLE IF NOT EXISTS event_table_columns (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT REFERENCES organizations(id) ON DELETE CASCADE,
+  source_name TEXT,
+  event_type TEXT,
+  column_key TEXT NOT NULL,
+  label TEXT NOT NULL,
+  payload_path TEXT NOT NULL,
+  enabled SMALLINT NOT NULL DEFAULT 1,
+  sort_order INTEGER NOT NULL DEFAULT 100,
+  default_width INTEGER,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_event_table_columns_scope
+  ON event_table_columns(organization_id, source_name, event_type, sort_order, created_at);
+
 -- OIDC / SSO identity providers (Zitadel, Authentik, Keycloak, Google, Microsoft, Okta, Auth0, GitLab, generic OIDC)
 CREATE TABLE IF NOT EXISTS oidc_providers (
   id TEXT PRIMARY KEY,

@@ -1,6 +1,7 @@
 import { AboutSettings } from './AboutSettings.tsx';
 import { AccountSettings, type AuthUserInfo } from './AccountSettings.tsx';
 import { BackupSettings } from './BackupSettings.tsx';
+import { EventColumnsSettings } from './EventColumnsSettings.tsx';
 import { OrganizationSettings } from './OrganizationSettings.tsx';
 import { WorkspaceSettings } from './WorkspaceSettings.tsx';
 import type { SettingsTab } from '../utils/router.ts';
@@ -27,6 +28,7 @@ export function SettingsPage({
   const tabs: { id: SettingsTab; label: string }[] = [
     ...(authEnabled ? [{ id: 'organization' as SettingsTab, label: 'Organization' }] : []),
     { id: 'workspaces', label: 'Workspaces' },
+    { id: 'columns', label: 'Table Columns' },
     { id: 'backup', label: 'Backup & Restore' },
     ...(authEnabled ? [{ id: 'account' as SettingsTab, label: 'Account' }] : []),
     { id: 'about', label: 'About' },
@@ -63,6 +65,10 @@ export function SettingsPage({
           isAdmin={!authEnabled || currentUser?.role === 'admin'}
           onWorkspacesChanged={(nextSlug) => onWorkspacesChanged?.(nextSlug)}
         />
+      )}
+
+      {resolvedTab === 'columns' && (
+        <EventColumnsSettings currentUser={currentUser ?? null} authEnabled={authEnabled} />
       )}
 
       {resolvedTab === 'backup' && <BackupSettings key={activeWorkspaceSlug} />}

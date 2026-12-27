@@ -1,9 +1,10 @@
-import { useState, useEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react';
+import { useState, useEffect, useRef, useCallback, type PointerEvent as ReactPointerEvent } from 'react';
 import { api } from '../api/client.ts';
 import { copyToClipboard } from '../utils/clipboard.ts';
 import { StatusBadge } from './StatusBadge.tsx';
 import { MultiSelectDropdown } from './MultiSelectDropdown.tsx';
 import { SavedFiltersMenu, type SavedEventFilter } from './SavedFiltersMenu.tsx';
+import { EventColumnsPopover, type CustomEventColumn } from './EventColumnsPopover.tsx';
 import { HelpTooltip } from './HelpTooltip.tsx';
 import {
   CheckIcon,
@@ -13,6 +14,7 @@ import {
   RefreshIcon,
   ReprocessIcon,
   SearchIcon,
+  SlidersIcon,
   TrashIcon,
   XIcon,
 } from './Icons.tsx';
@@ -35,6 +37,7 @@ interface PayloadRule {
 }
 
 const EVENT_TABLE_WIDTHS_STORAGE_KEY = 'hookrelay.eventTable.columnWidths.v1';
+const EVENT_TABLE_HIDDEN_COLS_KEY = 'hookrelay.eventTable.hiddenColumns.v1';
 
 type EventColumnKey = 'route' | 'eventType' | 'sig' | 'delivery' | 'attempt' | 'duration' | 'received';
 
@@ -49,22 +52,28 @@ const EVENT_COLUMN_META: Record<EventColumnKey, { label: string; defaultWidth: n
 };
 
 const MAX_COLUMN_WIDTH = 1200;
+const CUSTOM_COLUMN_MIN_WIDTH = 64;
+const CUSTOM_COLUMN_DEFAULT_WIDTH = 140;
 
-function clampColumnWidth(key: EventColumnKey, value: number): number {
-  const min = EVENT_COLUMN_META[key].minWidth;
+function columnMinWidth(key: string): number {
+  if (key in EVENT_COLUMN_META) return EVENT_COLUMN_META[key as EventColumnKey].minWidth;
+  return CUSTOM_COLUMN_MIN_WIDTH;
+}
+
+function clampColumnWidth(key: string, value: number): number {
+  const min = columnMinWidth(key);
   return Math.max(min, Math.min(MAX_COLUMN_WIDTH, Math.round(value)));
 }
 
-function loadSavedColumnWidths(): Partial<Record<EventColumnKey, number>> {
+function loadSavedColumnWidths(): Record<string, number> {
   try {
     const raw = window.localStorage.getItem(EVENT_TABLE_WIDTHS_STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out: Partial<Record<EventColumnKey, number>> = {};
-    for (const key of Object.keys(EVENT_COLUMN_META) as EventColumnKey[]) {
-      const value = parsed[key];
-      if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    const out: Record<string, number> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if ((key in EVENT_COLUMN_META || key.startsWith('custom:')) && typeof value === 'number' && Number.isFinite(value) && value > 0) {
         out[key] = clampColumnWidth(key, value);
       }
     }
@@ -74,7 +83,7 @@ function loadSavedColumnWidths(): Partial<Record<EventColumnKey, number>> {
   }
 }
 
-function saveColumnWidths(widths: Partial<Record<EventColumnKey, number>>): void {
+function saveColumnWidths(widths: Record<string, number>): void {
   try {
     if (Object.keys(widths).length === 0) {
       window.localStorage.removeItem(EVENT_TABLE_WIDTHS_STORAGE_KEY);
@@ -84,6 +93,34 @@ function saveColumnWidths(widths: Partial<Record<EventColumnKey, number>>): void
   } catch {
     // Ignore storage quota or privacy errors
   }
+}
+
+function loadHiddenLocalColumnIds(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(EVENT_TABLE_HIDDEN_COLS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((v): v is string => typeof v === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveHiddenLocalColumnIds(ids: Set<string>): void {
+  try {
+    if (ids.size === 0) window.localStorage.removeItem(EVENT_TABLE_HIDDEN_COLS_KEY);
+    else window.localStorage.setItem(EVENT_TABLE_HIDDEN_COLS_KEY, JSON.stringify([...ids]));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function customColSpecificity(col: CustomEventColumn): number {
+  let score = 0;
+  if (col.organization_id) score += 4;
+  if (col.source_name) score += 2;
+  if (col.event_type) score += 1;
+  return score;
 }
 
 const PAYLOAD_OPS: { id: PayloadOp; label: string }[] = [
@@ -193,6 +230,9 @@ interface EventListProps {
   sources: any[];
   endpoints: any[];
   showOrganization?: boolean;
+  isSiteAdmin?: boolean;
+  activeOrganizationId?: string;
+  onOpenColumnSettings?: () => void;
   initialFilterState?: EventFilterState;
   timeRange?: TimeRangeState;
   onTimeRangeChange?: (range: TimeRangeState) => void;
@@ -221,6 +261,9 @@ export function EventList({
   sources,
   endpoints,
   showOrganization = false,
+  isSiteAdmin = false,
+  activeOrganizationId,
+  onOpenColumnSettings,
   initialFilterState,
   timeRange,
   onTimeRangeChange,
@@ -302,11 +345,91 @@ export function EventList({
     onFilterStateChange,
   ]);
 
-  const [colWidths, setColWidths] = useState<Partial<Record<EventColumnKey, number>>>(() => loadSavedColumnWidths());
-  const [resizingCol, setResizingCol] = useState<EventColumnKey | null>(null);
+  const [colWidths, setColWidths] = useState<Record<string, number>>(() => loadSavedColumnWidths());
+  const [resizingCol, setResizingCol] = useState<string | null>(null);
   const colWidthsRef = useRef(colWidths);
   colWidthsRef.current = colWidths;
   const activeResizeCleanupRef = useRef<(() => void) | null>(null);
+
+  const [customColumns, setCustomColumns] = useState<CustomEventColumn[]>([]);
+  const [hiddenLocalColIds, setHiddenLocalColIds] = useState<Set<string>>(() => loadHiddenLocalColumnIds());
+  const [columnsMenuOpen, setColumnsMenuOpen] = useState(false);
+  const columnsMenuWrapRef = useRef<HTMLDivElement | null>(null);
+
+  const loadCustomColumns = useCallback(async () => {
+    try {
+      const res = await api.getEventColumns();
+      setCustomColumns(Array.isArray(res?.columns) ? res.columns : []);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  useEffect(() => {
+    loadCustomColumns();
+  }, [loadCustomColumns, activeOrganizationId]);
+
+  useEffect(() => {
+    if (!columnsMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setColumnsMenuOpen(false);
+    };
+    const onClickOutside = (e: MouseEvent) => {
+      if (columnsMenuWrapRef.current && !columnsMenuWrapRef.current.contains(e.target as Node)) {
+        setColumnsMenuOpen(false);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', onClickOutside);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onClickOutside);
+    };
+  }, [columnsMenuOpen]);
+
+  const handleToggleCustomColumn = async (col: CustomEventColumn, nextVisible: boolean) => {
+    const canPersist = isSiteAdmin || (col.organization_id !== null && col.organization_id === activeOrganizationId);
+    if (!canPersist) {
+      setHiddenLocalColIds((prev) => {
+        const next = new Set(prev);
+        if (nextVisible) next.delete(col.id);
+        else next.add(col.id);
+        saveHiddenLocalColumnIds(next);
+        return next;
+      });
+      return;
+    }
+    try {
+      await api.updateEventColumn(col.id, { enabled: nextVisible });
+      if (nextVisible && hiddenLocalColIds.has(col.id)) {
+        const nextHidden = new Set(hiddenLocalColIds);
+        nextHidden.delete(col.id);
+        setHiddenLocalColIds(nextHidden);
+        saveHiddenLocalColumnIds(nextHidden);
+      }
+      await loadCustomColumns();
+      onEventsChanged?.();
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err.message || 'Failed to update column visibility.' });
+    }
+  };
+
+  // Deduplicate enabled custom columns by column_key and match against active filters.
+  const visibleCustomColumns: CustomEventColumn[] = (() => {
+    const byKey = new Map<string, CustomEventColumn>();
+    const activeSources = new Set(selectedSources.map((s) => s.toLowerCase()));
+    const activeEventType = eventType.trim().toLowerCase();
+    for (const col of customColumns) {
+      if (!col.enabled || hiddenLocalColIds.has(col.id)) continue;
+      if (activeSources.size > 0 && col.source_name && !activeSources.has(col.source_name.toLowerCase())) continue;
+      if (activeEventType && col.event_type && col.event_type.toLowerCase() !== activeEventType) continue;
+      const prev = byKey.get(col.column_key);
+      if (!prev || customColSpecificity(col) >= customColSpecificity(prev)) {
+        byKey.set(col.column_key, col);
+      }
+    }
+    return [...byKey.values()];
+  })();
 
   useEffect(() => {
     return () => {
@@ -314,24 +437,32 @@ export function EventList({
     };
   }, []);
 
-  const getColumnWidth = (key: EventColumnKey): number | null => {
-    return colWidths[key] ?? EVENT_COLUMN_META[key].defaultWidth;
+  const getColumnWidth = (key: string, fallback: number | null = null): number | null => {
+    if (key in colWidths) return colWidths[key];
+    if (key in EVENT_COLUMN_META) return EVENT_COLUMN_META[key as EventColumnKey].defaultWidth;
+    return fallback;
   };
 
   const hasCustomColWidths = Object.keys(colWidths).length > 0;
+
+  const customColsTotalWidth = visibleCustomColumns.reduce(
+    (sum, col) => sum + (getColumnWidth(`custom:${col.column_key}`, col.default_width ?? CUSTOM_COLUMN_DEFAULT_WIDTH) ?? CUSTOM_COLUMN_DEFAULT_WIDTH),
+    0,
+  );
 
   const minTableWidth =
     36 +
     40 +
     (colWidths.route ?? EVENT_COLUMN_META.route.minWidth) +
     (getColumnWidth('eventType') ?? 100) +
+    customColsTotalWidth +
     (getColumnWidth('sig') ?? 36) +
     (getColumnWidth('delivery') ?? 120) +
     (getColumnWidth('attempt') ?? 120) +
     (getColumnWidth('duration') ?? 80) +
     (getColumnWidth('received') ?? 158);
 
-  const resetColumnWidth = (key: EventColumnKey) => {
+  const resetColumnWidth = (key: string) => {
     setColWidths((prev) => {
       if (!(key in prev)) return prev;
       const next = { ...prev };
@@ -346,13 +477,13 @@ export function EventList({
     saveColumnWidths({});
   };
 
-  const startColumnResize = (key: EventColumnKey, event: ReactPointerEvent<HTMLDivElement>) => {
+  const startColumnResize = (key: string, defaultFallback: number | null, event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault();
     event.stopPropagation();
     activeResizeCleanupRef.current?.();
 
     const th = event.currentTarget.parentElement;
-    const measuredWidth = th ? th.getBoundingClientRect().width : (EVENT_COLUMN_META[key].defaultWidth ?? 200);
+    const measuredWidth = th ? th.getBoundingClientRect().width : (defaultFallback ?? 160);
     const startWidth = colWidthsRef.current[key] ?? measuredWidth;
     const startX = event.clientX;
     const prevCursor = document.body.style.cursor;
@@ -393,14 +524,14 @@ export function EventList({
     window.addEventListener('pointercancel', onPointerUp);
   };
 
-  const renderResizeHandle = (key: EventColumnKey) => (
+  const renderResizeHandle = (key: string, label: string, defaultFallback: number | null = null) => (
     <div
       role="separator"
       aria-orientation="vertical"
-      aria-label={`Resize ${EVENT_COLUMN_META[key].label} column`}
+      aria-label={`Resize ${label} column`}
       title="Drag to resize · Double-click to reset"
       className={`col-resize-handle${resizingCol === key ? ' is-resizing' : ''}`}
-      onPointerDown={(e) => startColumnResize(key, e)}
+      onPointerDown={(e) => startColumnResize(key, defaultFallback, e)}
       onDoubleClick={(e) => {
         e.stopPropagation();
         resetColumnWidth(key);
@@ -868,6 +999,38 @@ export function EventList({
             onLoad={loadSavedFilter}
             onFeedback={setFeedback}
           />
+          <div ref={columnsMenuWrapRef} style={{ position: 'relative' }}>
+            <button
+              type="button"
+              className={`btn btn-secondary btn-sm${columnsMenuOpen ? ' active' : ''}`}
+              aria-label="Customize columns"
+              aria-expanded={columnsMenuOpen}
+              title="Customize custom payload columns"
+              onClick={() => setColumnsMenuOpen((v) => !v)}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+            >
+              <SlidersIcon size={14} />
+              {visibleCustomColumns.length > 0 && (
+                <span className="mono" style={{ fontSize: '11px' }}>{visibleCustomColumns.length}</span>
+              )}
+            </button>
+            {columnsMenuOpen && (
+              <EventColumnsPopover
+                columns={customColumns}
+                hiddenLocalIds={hiddenLocalColIds}
+                sources={sources}
+                isSiteAdmin={isSiteAdmin}
+                activeOrganizationId={activeOrganizationId}
+                onToggle={handleToggleCustomColumn}
+                onChanged={() => {
+                  loadCustomColumns();
+                  onEventsChanged?.();
+                }}
+                onOpenSettings={onOpenColumnSettings}
+                onClose={() => setColumnsMenuOpen(false)}
+              />
+            )}
+          </div>
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -1258,6 +1421,11 @@ export function EventList({
             <col style={{ width: '40px' }} />
             <col style={getColumnWidth('route') !== null ? { width: `${getColumnWidth('route')}px` } : undefined} />
             <col style={{ width: `${getColumnWidth('eventType')}px` }} />
+            {visibleCustomColumns.map((col) => {
+              const key = `custom:${col.column_key}`;
+              const width = getColumnWidth(key, col.default_width ?? CUSTOM_COLUMN_DEFAULT_WIDTH) ?? CUSTOM_COLUMN_DEFAULT_WIDTH;
+              return <col key={key} style={{ width: `${width}px` }} />;
+            })}
             <col style={{ width: `${getColumnWidth('sig')}px` }} />
             <col style={{ width: `${getColumnWidth('delivery')}px` }} />
             <col style={{ width: `${getColumnWidth('attempt')}px` }} />
@@ -1280,38 +1448,47 @@ export function EventList({
               <th style={{ width: '40px' }} aria-label="Copy event ID" />
               <th className="resizable-th">
                 <span>Source → Endpoint</span>
-                {renderResizeHandle('route')}
+                {renderResizeHandle('route', EVENT_COLUMN_META.route.label, null)}
               </th>
               <th className="resizable-th">
                 <span>Event Type</span>
-                {renderResizeHandle('eventType')}
+                {renderResizeHandle('eventType', EVENT_COLUMN_META.eventType.label, EVENT_COLUMN_META.eventType.defaultWidth)}
               </th>
+              {visibleCustomColumns.map((col) => {
+                const key = `custom:${col.column_key}`;
+                return (
+                  <th key={key} className="resizable-th" title={`Payload path: ${col.payload_path}`}>
+                    <span>{col.label}</span>
+                    {renderResizeHandle(key, col.label, col.default_width ?? CUSTOM_COLUMN_DEFAULT_WIDTH)}
+                  </th>
+                );
+              })}
               <th className="resizable-th" title="Signature" aria-label="Signature" style={{ textAlign: 'center' }}>
                 <span>Sig</span>
-                {renderResizeHandle('sig')}
+                {renderResizeHandle('sig', EVENT_COLUMN_META.sig.label, EVENT_COLUMN_META.sig.defaultWidth)}
               </th>
               <th className="resizable-th">
                 <span>Delivery</span>
-                {renderResizeHandle('delivery')}
+                {renderResizeHandle('delivery', EVENT_COLUMN_META.delivery.label, EVENT_COLUMN_META.delivery.defaultWidth)}
               </th>
               <th className="resizable-th">
                 <span>Attempt</span>
-                {renderResizeHandle('attempt')}
+                {renderResizeHandle('attempt', EVENT_COLUMN_META.attempt.label, EVENT_COLUMN_META.attempt.defaultWidth)}
               </th>
               <th className="resizable-th">
                 <span>Duration</span>
-                {renderResizeHandle('duration')}
+                {renderResizeHandle('duration', EVENT_COLUMN_META.duration.label, EVENT_COLUMN_META.duration.defaultWidth)}
               </th>
               <th className="resizable-th" style={{ textAlign: 'right' }}>
                 <span>Received</span>
-                {renderResizeHandle('received')}
+                {renderResizeHandle('received', EVENT_COLUMN_META.received.label, EVENT_COLUMN_META.received.defaultWidth)}
               </th>
             </tr>
           </thead>
           <tbody>
             {events.length === 0 ? (
               <tr>
-                <td colSpan={9}>
+                <td colSpan={9 + visibleCustomColumns.length}>
                   <div className="empty-state">
                     <span style={{ color: 'var(--text-secondary)', fontWeight: 500 }}>
                       {hasFilters ? 'No events match your current filters' : 'No webhook events received yet'}
@@ -1441,6 +1618,20 @@ export function EventList({
                         <span style={{ color: 'var(--text-muted)' }}>—</span>
                       )}
                     </td>
+                    {visibleCustomColumns.map((col) => {
+                      const rawVal = ev.custom_fields?.[col.column_key];
+                      return (
+                        <td key={`custom:${col.column_key}`} title={rawVal ?? undefined}>
+                          {rawVal !== undefined && rawVal !== null && rawVal !== '' ? (
+                            <span className="mono" style={{ fontSize: '12px', color: 'var(--text-primary)' }}>
+                              {rawVal}
+                            </span>
+                          ) : (
+                            <span style={{ color: 'var(--text-muted)' }}>—</span>
+                          )}
+                        </td>
+                      );
+                    })}
                     <td style={{ textAlign: 'center' }}>
                       <span className={signatureClass} title={signatureTitle} aria-label={signatureTitle} />
                     </td>

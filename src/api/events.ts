@@ -17,6 +17,7 @@ import { loadSourceRoutes } from '../routing.js';
 import { dispatchEventDeliveries } from '../delivery/router-dispatch.js';
 import { reprocessTransformFailed } from '../delivery/transform-failure.js';
 import { toIsoTimestamp } from '../timestamps.js';
+import { extractCustomFieldsForEvents, loadActiveEventColumns } from '../event-columns.js';
 
 export interface EventFilterInput {
   source?: string | string[];
@@ -374,6 +375,22 @@ export const eventRoutes: FastifyPluginAsync = async (fastify) => {
       pageParams,
     );
 
+    // Extract only matching enabled custom columns from e.body (skipped when none exist).
+    let customFieldsByEvent = new Map<string, Record<string, string>>();
+    if (eventsRes.rows.length > 0) {
+      try {
+        const activeCols = await loadActiveEventColumns(db, {
+          organizationId: showAll ? undefined : request.authUser?.organization_id,
+          includeAllOrgs: showAll,
+        });
+        if (activeCols.length > 0 && activeCols.every((c) => c && typeof c.payload_path === 'string')) {
+          customFieldsByEvent = await extractCustomFieldsForEvents(db, eventsRes.rows as any[], activeCols);
+        }
+      } catch {
+        // Non-fatal if table is unavailable in unit tests
+      }
+    }
+
     const events = eventsRes.rows.map((ev: any) => {
       const receivedAt = toIsoTimestamp(ev.received_at) ?? ev.received_at;
       const lastAttemptAt = toIsoTimestamp(ev.last_attempt_at);
@@ -405,6 +422,7 @@ export const eventRoutes: FastifyPluginAsync = async (fastify) => {
         last_completed_at: lastCompletedAt,
         duration_ms: durationMs,
         endpoints,
+        custom_fields: customFieldsByEvent.get(ev.id) ?? undefined,
       };
     }) as EventWithSource[];
 

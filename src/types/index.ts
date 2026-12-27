@@ -115,6 +115,23 @@ export interface EventEndpointSummary {
   url: string;
 }
 
+export interface EventTableColumn {
+  id: string;
+  organization_id: string | null;
+  organization_name?: string | null;
+  organization_domain_id?: string | null;
+  source_name: string | null;
+  event_type: string | null;
+  column_key: string;
+  label: string;
+  payload_path: string;
+  enabled: boolean;
+  sort_order: number;
+  default_width: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface EventWithSource extends WebhookEvent {
   source_name: string;
   source_provider: string;
@@ -136,6 +153,7 @@ export interface EventWithSource extends WebhookEvent {
   next_attempt_at?: string | null;
   last_completed_at?: string | null;
   duration_ms?: number | null;
+  custom_fields?: Record<string, string>;
 }
 
 export interface DeliveryWithDetails extends Delivery {

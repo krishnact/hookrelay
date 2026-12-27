@@ -627,6 +627,9 @@ export default function App() {
             sources={sources}
             endpoints={endpoints}
             showOrganization={Boolean(currentUser?.is_env_admin || currentUser?.is_site_admin_org)}
+            isSiteAdmin={Boolean(currentUser?.is_env_admin || (currentUser?.is_site_admin_org && currentUser?.org_role !== 'support'))}
+            activeOrganizationId={currentUser?.organization_id}
+            onOpenColumnSettings={() => navigate({ page: 'settings', subTab: 'columns' })}
             initialFilterState={eventFilterState}
             timeRange={timeRange}
             onTimeRangeChange={handleTimeRangeChange}

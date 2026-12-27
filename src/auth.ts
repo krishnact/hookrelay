@@ -761,7 +761,9 @@ function checkAuthorization(
       (path === '/api/sources' ||
         /^\/api\/sources\/[^/]+$/.test(path) ||
         path === '/api/endpoints' ||
-        /^\/api\/endpoints\/[^/]+$/.test(path)));
+        /^\/api\/endpoints\/[^/]+$/.test(path) ||
+        path === '/api/event-columns' ||
+        /^\/api\/event-columns\/[^/]+$/.test(path)));
 
   if (operatorAllowedWrite) {
     return { ok: true };

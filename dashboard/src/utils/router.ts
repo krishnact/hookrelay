@@ -13,12 +13,12 @@ export type PageId =
   | 'site-admin';
 
 export type DiagnosticsTab = 'overview' | 'queue' | 'workers';
-export type SettingsTab = 'organization' | 'workspaces' | 'backup' | 'account' | 'about';
+export type SettingsTab = 'organization' | 'workspaces' | 'columns' | 'backup' | 'account' | 'about';
 export type PlatformTab = 'retry' | 'worker' | 'limits' | 'kafka' | 'retention' | 'transforms' | 'smtp' | 'sso';
 export type SiteAdminTab = 'organizations' | 'pool' | 'users' | 'audit';
 
 export const DIAGNOSTICS_TABS: readonly DiagnosticsTab[] = ['overview', 'queue', 'workers'];
-export const SETTINGS_TABS: readonly SettingsTab[] = ['organization', 'workspaces', 'backup', 'account', 'about'];
+export const SETTINGS_TABS: readonly SettingsTab[] = ['organization', 'workspaces', 'columns', 'backup', 'account', 'about'];
 export const PLATFORM_TABS: readonly PlatformTab[] = ['retry', 'worker', 'limits', 'kafka', 'retention', 'transforms', 'smtp', 'sso'];
 export const SITE_ADMIN_TABS: readonly SiteAdminTab[] = ['organizations', 'pool', 'users', 'audit'];
 
