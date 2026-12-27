@@ -53,7 +53,8 @@ export default async function ingestionRoutes(fastify: FastifyInstance): Promise
         });
     }
 
-    const normalizedWs = (workspaceSlug || DEFAULT_WORKSPACE_SLUG).trim().toLowerCase();
+    const rawWs = (workspaceSlug || DEFAULT_WORKSPACE_SLUG).trim();
+    const normalizedWs = /^ws_/i.test(rawWs) ? rawWs : rawWs.toLowerCase();
     const headers = normalizeHeaders(
       request.headers as Record<string, string | string[] | undefined>,
     );

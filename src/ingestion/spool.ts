@@ -223,7 +223,8 @@ export class WebhookSpool {
     const eventId = input.eventId || nanoid();
     const receivedAt = new Date().toISOString();
     const sha256 = createHash('sha256').update(input.rawBody).digest('hex');
-    const workspaceSlug = (input.workspaceSlug || 'default').trim().toLowerCase();
+    const rawWs = (input.workspaceSlug || 'default').trim();
+    const workspaceSlug = /^ws_/i.test(rawWs) ? rawWs : rawWs.toLowerCase();
 
     const envelope: SpoolEnvelope = {
       version: 1,
@@ -798,7 +799,7 @@ export class WebhookSpool {
     const wsRes = await db.query<{ id: string; slug: string; organization_id: string }>(
       `SELECT id, slug, organization_id
        FROM workspaces
-       WHERE id = $1 OR (organization_id = 'org_default' AND slug = $1)
+       WHERE LOWER(id) = $1 OR (organization_id = 'org_default' AND LOWER(slug) = $1)
        LIMIT 1`,
       [workspaceSlug],
     );
@@ -936,7 +937,7 @@ export class WebhookSpool {
         delivery_count: deliveryCount,
         received_at: envelope.received_at,
       });
-      await notifyDashboardEventNew(db, workspace.slug);
+      await notifyDashboardEventNew(db, workspace.slug, workspace.organization_id);
     }
 
     return 'accepted';

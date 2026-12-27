@@ -124,7 +124,8 @@ export async function runStandaloneIngest(options: {
         });
     }
 
-    const normalizedWs = (workspaceSlug || 'default').trim().toLowerCase();
+    const rawWs = (workspaceSlug || 'default').trim();
+    const normalizedWs = /^ws_/i.test(rawWs) ? rawWs : rawWs.toLowerCase();
     const headers = normalizeHeaders(
       request.headers as Record<string, string | string[] | undefined>,
     );

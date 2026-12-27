@@ -41,8 +41,8 @@ export async function resolveTwoSegmentWebhookTarget(
 
   if (key.startsWith('ws_')) {
     const res = await db.query<{ id: string }>(
-      'SELECT id FROM workspaces WHERE id = $1 LIMIT 1',
-      [segment.trim()],
+      'SELECT id FROM workspaces WHERE LOWER(id) = $1 LIMIT 1',
+      [key],
     );
     return res.rows[0]?.id ?? null;
   }
