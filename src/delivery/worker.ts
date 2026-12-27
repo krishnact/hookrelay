@@ -27,7 +27,7 @@ import {
   KAFKA_REPLY_NOTIFY_CHANNEL,
 } from './kafka-reply-settings.js';
 import { metrics } from '../metrics.js';
-import { firstEligibleDueSql } from './delay.js';
+import { firstEligibleDueSql, retryBackoffDueSql } from './delay.js';
 import { tryGetRedis } from '../redis.js';
 import { wakeChannelName } from '../wake-coalescer.js';
 import type { Redis } from 'ioredis';
@@ -108,6 +108,7 @@ export class DeliveryWorker {
   private totalDispatched = 0;
   private totalCompleted = 0;
   private totalErrors = 0;
+  private lastReapAtMs = 0;
 
   private readonly onQueueWake = (): void => {
     this.wake();
@@ -628,62 +629,128 @@ export class DeliveryWorker {
   }
 
   /**
-   * Claim due deliveries safely across multiple worker pods using PostgreSQL
-   * FOR UPDATE SKIP LOCKED, skipping endpoints currently at their in-flight cap
-   * so slow receivers never starve healthy receivers.
+   * Reclaim stale locks left behind by crashed workers outside the hot claim query
+   * so idx_deliveries_due_unlocked remains tight and index-only friendly.
+   */
+  async reclaimStaleLocks(force = false): Promise<number> {
+    const nowMs = Date.now();
+    if (!force && nowMs - this.lastReapAtMs < 30_000) return 0;
+    this.lastReapAtMs = nowMs;
+    const staleLockCutoff = new Date(nowMs - STALE_LOCK_MS).toISOString();
+    try {
+      const res = await this.db.query(
+        `UPDATE deliveries
+         SET locked_by = NULL, locked_at = NULL, lock_token = NULL
+         WHERE locked_at IS NOT NULL
+           AND locked_at < $1::timestamptz
+           AND status IN ('pending', 'retrying')`,
+        [staleLockCutoff],
+      );
+      return res.rowCount ?? 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * Claim due deliveries safely across multiple worker pods using bounded LATERAL
+   * per-endpoint index scans and FOR UPDATE SKIP LOCKED, skipping endpoints
+   * currently at their in-flight cap so slow receivers never starve healthy ones.
    */
   async dispatchQueue(settings: DeliveryConfig): Promise<number> {
     await drainKafkaReplyOutbox(this.db, this.workerId);
     const availableSlots = Math.max(0, settings.concurrency - this.inFlightIds.size);
     if (availableSlots === 0) return 0;
 
+    // Periodically clear crashed worker locks using idx_deliveries_locked
+    void this.reclaimStaleLocks();
+
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const circuitCutoff = new Date(nowMs - settings.circuit_cooldown_ms).toISOString();
-    const staleLockCutoff = new Date(nowMs - STALE_LOCK_MS).toISOString();
     const fetchLimit = Math.min(Math.max(availableSlots * 10, 200), 1000);
+    const perEndpointLimit = Math.min(Math.max(availableSlots * 2, 50), 250);
     const saturatedEndpointIds = this.getSaturatedEndpointIds(settings);
 
-    // Fetch candidate due rows (excluding saturated endpoints + reclaiming stale locks) using SKIP LOCKED
+    const duePredicate = `d.endpoint_id = e.id
+      AND d.status IN ('pending', 'retrying')
+      AND d.locked_at IS NULL
+      AND ${firstEligibleDueSql('d', '$1::timestamptz')}
+      AND ${retryBackoffDueSql('d', '$1::timestamptz')}`;
+
+    // Bounded per-endpoint LATERAL claim query avoids scanning/sorting massive backlogs
     const dueDeliveries = await withTransaction(async (client) => {
       const res = await client.query(
-        `WITH ranked AS (
-           SELECT d.id,
-                  ROW_NUMBER() OVER (
-                    PARTITION BY d.endpoint_id
-                    ORDER BY
-                      CASE WHEN e.drain_policy = 'fifo' THEN COALESCE(d.next_retry_at, d.created_at) END ASC NULLS LAST,
-                      CASE WHEN e.drain_policy = 'lifo' THEN COALESCE(d.next_retry_at, d.created_at) END DESC NULLS LAST,
-                      CASE WHEN e.drain_policy = 'random' THEN random() END ASC NULLS LAST,
-                      d.created_at ASC
-                  ) AS rn
-           FROM deliveries d
-           JOIN endpoints e ON d.endpoint_id = e.id
+        `WITH eligible_endpoints AS (
+           SELECT e.id, e.drain_policy
+           FROM endpoints e
            WHERE e.active = 1
-             AND ${firstEligibleDueSql('d', '$1::timestamptz')}
-             AND (
-               (d.status = 'pending' AND (d.next_retry_at IS NULL OR d.next_retry_at <= $1::timestamptz))
-               OR (d.status = 'retrying' AND d.next_retry_at <= $1::timestamptz)
-             )
              AND (
                e.circuit_state != 'open'
                OR e.circuit_last_failure_at IS NULL
                OR e.circuit_last_failure_at <= $2::timestamptz
              )
-             AND (d.locked_at IS NULL OR d.locked_at < $3::timestamptz)
-             AND NOT (d.endpoint_id = ANY($6::text[]))
+             AND NOT (e.id = ANY($5::text[]))
+         ),
+         ranked AS (
+           SELECT c.id, c.rn
+           FROM eligible_endpoints e
+           CROSS JOIN LATERAL (
+             SELECT d.id, row_number() OVER () AS rn
+             FROM (
+               SELECT d.id
+               FROM deliveries d
+               WHERE ${duePredicate}
+                 AND e.drain_policy = 'fifo'
+               ORDER BY COALESCE(d.next_retry_at, d.created_at) ASC, d.created_at ASC
+               LIMIT $6
+               FOR UPDATE OF d SKIP LOCKED
+             ) d
+           ) c
+           UNION ALL
+           SELECT c.id, c.rn
+           FROM eligible_endpoints e
+           CROSS JOIN LATERAL (
+             SELECT d.id, row_number() OVER () AS rn
+             FROM (
+               SELECT d.id
+               FROM deliveries d
+               WHERE ${duePredicate}
+                 AND e.drain_policy = 'lifo'
+               ORDER BY COALESCE(d.next_retry_at, d.created_at) DESC, d.created_at DESC
+               LIMIT $6
+               FOR UPDATE OF d SKIP LOCKED
+             ) d
+           ) c
+           UNION ALL
+           SELECT c.id, c.rn
+           FROM eligible_endpoints e
+           CROSS JOIN LATERAL (
+             SELECT d.id, row_number() OVER () AS rn
+             FROM (
+               SELECT s.id
+               FROM (
+                 SELECT d.id
+                 FROM deliveries d
+                 WHERE ${duePredicate}
+                   AND e.drain_policy = 'random'
+                 LIMIT 200
+                 FOR UPDATE OF d SKIP LOCKED
+               ) s
+               ORDER BY random()
+               LIMIT $6
+             ) d
+           ) c
          ),
          candidates AS (
-           SELECT d.id, r.rn
-           FROM deliveries d
-           JOIN ranked r ON d.id = r.id
+           SELECT r.id, r.rn
+           FROM ranked r
            ORDER BY r.rn ASC
-           LIMIT $4
-           FOR UPDATE OF d SKIP LOCKED
+           LIMIT $3
          ),
          claimed AS (
            UPDATE deliveries d
-           SET locked_by = $5, locked_at = NOW(), lock_token = gen_random_uuid()::text
+           SET locked_by = $4, locked_at = NOW(), lock_token = gen_random_uuid()::text
            FROM candidates c
            WHERE d.id = c.id
            RETURNING d.*, c.rn
@@ -726,7 +793,7 @@ export class DeliveryWorker {
          LEFT JOIN workspaces w ON w.id = ev.workspace_id
          LEFT JOIN organizations o ON o.id = COALESCE(ev.organization_id, w.organization_id, 'org_default')
          ORDER BY c.rn ASC`,
-        [nowIso, circuitCutoff, staleLockCutoff, fetchLimit, this.workerId, saturatedEndpointIds],
+        [nowIso, circuitCutoff, fetchLimit, this.workerId, saturatedEndpointIds, perEndpointLimit],
       );
       return res.rows;
     });

@@ -94,7 +94,7 @@ describe('per-receiver max_in_flight cap', () => {
     });
 
     const releaseCall = mockPoolQuery.mock.calls.find(([sql]) =>
-      String(sql).includes('locked_by = NULL'),
+      String(sql).includes('locked_by = NULL') && String(sql).includes('id = ANY'),
     );
     expect(releaseCall).toBeTruthy();
     expect(releaseCall![1]).toEqual([['s3', 's4']]);
@@ -108,8 +108,8 @@ describe('per-receiver max_in_flight cap', () => {
     });
 
     const [sql, params] = mockTxQuery.mock.calls[1];
-    expect(sql).toContain('NOT (d.endpoint_id = ANY($6::text[]))');
-    expect(params[5]).toEqual(['ep_slow']);
+    expect(sql).toContain('NOT (e.id = ANY($5::text[]))');
+    expect(params[4]).toEqual(['ep_slow']);
 
     // Clean up hanging promises and verify slot counts return to 0
     for (const r of resolvers) r();

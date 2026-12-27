@@ -38,17 +38,21 @@ describe('per-endpoint queue drain policy (fifo | lifo | random)', () => {
     mockTxQuery.mockResolvedValue({ rows: [] });
   });
 
-  it('orders deliveries inside PostgreSQL per endpoint policy with fair round-robin', async () => {
+  it('orders deliveries inside PostgreSQL per endpoint policy with bounded LATERAL scans and fair round-robin', async () => {
     const worker = new DeliveryWorker(makeConfig());
     await worker.dispatchQueue(DEFAULT_DELIVERY_SETTINGS);
 
-    const [sql] = mockTxQuery.mock.calls[0];
-    expect(sql).toContain('ROW_NUMBER() OVER');
-    expect(sql).toContain('PARTITION BY d.endpoint_id');
-    expect(sql).toContain("CASE WHEN e.drain_policy = 'fifo' THEN COALESCE(d.next_retry_at, d.created_at) END ASC");
-    expect(sql).toContain("CASE WHEN e.drain_policy = 'lifo' THEN COALESCE(d.next_retry_at, d.created_at) END DESC");
-    expect(sql).toContain("CASE WHEN e.drain_policy = 'random' THEN random() END ASC");
+    const [sql, params] = mockTxQuery.mock.calls[0];
+    expect(sql).toContain('CROSS JOIN LATERAL');
+    expect(sql).toContain("e.drain_policy = 'fifo'");
+    expect(sql).toContain("e.drain_policy = 'lifo'");
+    expect(sql).toContain("e.drain_policy = 'random'");
+    expect(sql).toContain('ORDER BY COALESCE(d.next_retry_at, d.created_at) ASC');
+    expect(sql).toContain('ORDER BY COALESCE(d.next_retry_at, d.created_at) DESC');
+    expect(sql).toContain('ORDER BY random()');
     expect(sql).toContain('ORDER BY r.rn ASC');
     expect(sql).toContain('FOR UPDATE OF d SKIP LOCKED');
+    expect(sql).toContain('LIMIT $6');
+    expect(params[5]).toBeGreaterThanOrEqual(50);
   });
 });
