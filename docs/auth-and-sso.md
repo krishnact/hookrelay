@@ -4,9 +4,9 @@
 
 hookrelay supports **three layers of authentication** working together through `HttpOnly` session cookies (`hr_session`) and optional HTTP Basic Auth for CLI/API scripts:
 
-1. **Environment super-admin** (`HOOKRELAY_USERNAME` / `HOOKRELAY_PASSWORD` in `.env`) — **the only principal allowed to create/manage local users and SSO providers**.
-2. **Local PostgreSQL-backed users** — hashed with **`bcryptjs`** (cost `12`), two roles (`operator` and `admin`), self-service password change, per-user saved filters, and CLI password reset script.
-3. **OpenID Connect (OIDC) SSO providers** — powered by the OpenID Certified™ **`openid-client` v6** library (Authorization Code + **PKCE `S256`**), supporting **Zitadel**, **Authentik**, **Keycloak**, **Google**, **Microsoft Entra ID**, **Okta**, **Auth0**, **GitLab**, and any generic OIDC provider.
+1. **Environment super-admin** (`HOOKRELAY_USERNAME` / `HOOKRELAY_PASSWORD` in `.env`) — break-glass `super_admin` in the dedicated `site-admin` organization.
+2. **Local PostgreSQL-backed users** — hashed with **`bcryptjs`** (cost `12`), email addresses accepted as usernames (3–200 chars), scoped per organization via `organization_memberships` (`super_admin` / `admin` / `support` in `site-admin`; `admin` / `operator` in standard orgs), self-service password change, per-user saved filters, and CLI scripts (`scripts/create-org-admin.mjs`, `scripts/set-site-admin.mjs`, `scripts/reset-password.mjs`).
+3. **OpenID Connect (OIDC) SSO providers** — powered by the OpenID Certified™ **`openid-client` v6** library (Authorization Code + **PKCE `S256`**), supporting **Zitadel**, **Authentik**, **Keycloak**, **Google**, **Microsoft Entra ID**, **Okta**, **Auth0**, **GitLab**, and any generic OIDC provider. Newly provisioned SSO accounts use the user's **email address as their username** by default (and legacy `sso-xxxxxx` fallback usernames auto-upgrade to the email on next login when available).
 
 > **Default configuration note:** No local users and **no SSO providers are pre-configured by default**. Sign in using `HOOKRELAY_USERNAME` / `HOOKRELAY_PASSWORD` (or a Site Admin `super_admin` / `admin`) and add local users under **Site Admin → Global Users** (`/site-admin/users`) or SSO providers under **Platform Settings → SSO / OIDC** (`/platform/sso`). Runtime limits in `.env` (`SPOOL_*`, `SHUTDOWN_*`, `ALLOW_WEBHOOK_LOOPS`, `HOOKRELAY_METRICS_PUBLIC`) are **starting defaults only** and can be overridden live in **Platform Settings → Limits** (`/platform/limits`). Prometheus scraping uses `HOOKRELAY_METRICS_API_KEY`, not dashboard login.
 
@@ -27,8 +27,8 @@ hookrelay supports **three layers of authentication** working together through `
 | Auth Tokens, Cron Jobs, Settings, Limits, Retention, Backup/Restore, Drain, Spool cleanup | ✅ | ✅ | ❌ (`403`) |
 | Secrets-bearing exports/imports (`/sources/export`, `/routers/export`, `/endpoints/export`, `/backup/export`) | ✅ | ✅ | ❌ (`403`) |
 | Prometheus `/metrics` | Metrics API key | Metrics API key | Metrics API key |
-| Create/edit/disable/delete **Local Users** (`/api/users*`) | **✅ (exclusive)** | ❌ (`403`) | ❌ (`403`) |
-| Create/edit/delete/test **SSO / OIDC Providers** (`/api/oidc-providers*`) | **✅ (exclusive)** | ❌ (`403`) | ❌ (`403`) |
+| Create/edit/disable/delete **Local Users** (`/api/users*`) | **✅** | Site Admin `super_admin` only | ❌ (`403`) |
+| Create/edit/delete/test **SSO / OIDC Providers** (`/api/oidc-providers*`) | **✅** | Site Admin `super_admin` / `admin` (`support` read-only) | ❌ (`403`) |
 
 > **Artifact Locking:** Admins can lock any critical Source, Router, or Endpoint to prevent accidental edits or deletions. While locked, **no one — not even admins — can edit or delete it (`HTTP 423 Locked`)**. Admins can temporarily unlock it (default **4 hours**, range `0.25–168` hours), after which it automatically re-locks.
 

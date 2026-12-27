@@ -218,7 +218,7 @@ With `format: pretty`, stdout is the one-line form above. The rotating file is s
 | `SPOOL_REJECTED_WARN_THRESHOLD` | `100000` | **Starting default** (live-editable in **Platform Settings → Limits**). Shows a dashboard warning banner when rejected spool files reach this count. |
 | `SPOOL_REJECTED_MAX_FILES` | `200000` | **Starting default** (live-editable in **Platform Settings → Limits**). Soft cap on `SPOOL_DIR/rejected/`; overflow moves safely to `SPOOL_DIR/recycle-bin/` (`0` = archive immediately). |
 | `SPOOL_REJECTED_RETENTION_DAYS` | `7` | **Starting default** (live-editable in **Platform Settings → Limits**). Hourly job moves rejected files older than this many days into `SPOOL_DIR/recycle-bin/` (`0` = disable age-based archiving). |
-| `ALLOW_WEBHOOK_LOOPS` | *(unset / `false`)* | **Starting default** (live-editable in **Platform Settings → Limits**). Set `true` to disable the `409 Conflict` self-loop guard on `POST /webhook/:source`. |
+| `ALLOW_WEBHOOK_LOOPS` | *(unset / `false`)* | **Starting default** (live-editable in **Platform Settings → Limits**). Set `true` to disable the `409 Conflict` self-loop guard on `POST /webhook/:domain_id/:workspace/:source`. |
 | `WORKER_REPLICAS` | `2` | Default replica count for the `worker` service in `docker-compose.yml`. |
 | `WORKER_HEALTH_PORT` | `0` (`9091` in Compose) | Optional HTTP health probe port for standalone workers (`/health`, `/ready`). |
 | `SHUTDOWN_PRE_STOP_MS` | `0` | **Starting default** (live-editable in **Platform Settings → Limits**). Delay (ms) after marking `/readyz` as `503` before closing HTTP sockets (use `3000` behind Caddy). |
@@ -229,6 +229,8 @@ With `format: pretty`, stdout is the one-line form above. The rotating file is s
 | `LOG_ROTATE_SIZE` | `10m` | Roll the file at this size (`512k`, `10m`, `1g`, or megabytes as a number). Overrides YAML `logging.rotate.size`. |
 | `LOG_ROTATE_FREQUENCY` | `daily` | `daily`, `hourly`, or a millisecond interval `>= 1000`. Overrides YAML `logging.rotate.frequency`. |
 | `LOG_ROTATE_COUNT` | `7` | Rolled files to keep besides the active file (`1–1000`). Overrides YAML `logging.rotate.count`. |
+| `HOOKRELAY_SEED_SAMPLE_ORGS` | `false` | Seed sample organizations (`acme`, `beta`), users, common pool source (`orders-pool` at `/webhook/pool/default/orders-pool`), and routes on startup (`true` / `1` / `yes`). |
+| `HOOKRELAY_SAMPLE_PASSWORD` | `ChangeMe123!` | Password assigned to seeded sample users (`siteadmin`, `support`, `acme_admin`, `acme_op`, `beta_admin`). |
 | `BUILDKIT_CONTEXT_KEEP_GIT_DIR` | `1` *(in Compose)* | Preserves `.git` during BuildKit Git URL builds so **Settings → About** displays the real git commit hash without installing `git` in Alpine. |
 
 > **Live Overrides (`Platform Settings → Limits`):** All spool thresholds/caps, `ALLOW_WEBHOOK_LOOPS`, `HOOKRELAY_METRICS_PUBLIC`, and graceful shutdown timers are persisted in PostgreSQL (`settings.runtime_limits`) via `PUT /api/settings/limits` and take effect immediately without restarting. Environment variables above only serve as starting defaults (and restore targets for **Reset to ENV Defaults**).
@@ -237,7 +239,7 @@ With `format: pretty`, stdout is the one-line form above. The rotating file is s
 
 ## Disk Spool & Loop Protection
 
-Every accepted `POST /webhook/:source` event is written, `fsync`'d, and SHA-256 read-back verified inside `SPOOL_DIR/pending/` **before** HookRelay returns `202 Accepted`. If a background drain fails because PostgreSQL is down, files remain safely in `pending/`. If an event is rejected during drain (missing/disabled source, source rate limit, invalid signature, or corrupt checksum), it is moved to `SPOOL_DIR/rejected/`.
+Every accepted `POST /webhook/:domain_id/:workspace/:source` event is written, `fsync`'d, and SHA-256 read-back verified inside `SPOOL_DIR/pending/` **before** HookRelay returns `202 Accepted`. If a background drain fails because PostgreSQL is down, files remain safely in `pending/`. If an event is rejected during drain (missing workspace, missing/disabled source, source rate limit, invalid signature, or corrupt checksum), a warning with the exact reason is logged and the record is moved to `SPOOL_DIR/rejected/` (or `rejected.log` in WAL mode).
 
 To prevent runaway floods from filling the disk or stalling `/api/health` and the dashboard, these environment variables control spool bounds, warnings, and loop protection:
 
@@ -248,7 +250,7 @@ To prevent runaway floods from filling the disk or stalling `/api/health` and th
 | `SPOOL_REJECTED_WARN_THRESHOLD` | `100000` | Integer ≥ `1` | Triggers the amber dashboard warning banner and sets `checks.spool.warning = true` / `hookrelay_spool_warning 1` when `rejected_files >=` threshold. |
 | `SPOOL_REJECTED_MAX_FILES` | `200000` | Integer ≥ `0` | Cap on files kept in `SPOOL_DIR/rejected/`. When `rejected_files >=` this cap, newly rejected events are **moved atomically to `SPOOL_DIR/recycle-bin/`** instead of deleted — preserving real payloads while keeping a persistent warning active on the dashboard and Prometheus until reviewed or emptied. Set to `0` to send rejected events directly to `recycle-bin/`. |
 | `SPOOL_REJECTED_RETENTION_DAYS` | `7` | Integer ≥ `0` | Hourly background task asynchronously scans `rejected/` (bounded yielding `opendir` chunks of up to 1,000 moves / 5,000 checks per pass) and **moves** files older than this many days (plus any excess above `SPOOL_REJECTED_MAX_FILES`) into `SPOOL_DIR/recycle-bin/`. Set to `0` to disable age-based archiving. |
-| `ALLOW_WEBHOOK_LOOPS` | unset (`false`) | `'true'` or other | By default, `POST /webhook/:source` checks for outgoing HookRelay delivery headers (`x-hookrelay-delivery-id` or `x-hookrelay-batch: true`) and immediately rejects matches with **`409 Conflict`** before touching auth or disk spool. Set strictly to `true` only if you intentionally forward webhooks from one HookRelay instance into another. |
+| `ALLOW_WEBHOOK_LOOPS` | unset (`false`) | `'true'` or other | By default, `POST /webhook/:domain_id/:workspace/:source` checks for outgoing HookRelay delivery headers (`x-hookrelay-delivery-id` or `x-hookrelay-batch: true`) and immediately rejects matches with **`409 Conflict`** before touching auth or disk spool. Set strictly to `true` only if you intentionally forward webhooks from one HookRelay instance into another. |
 
 ### Prometheus Telemetry & Alerting
 
@@ -428,8 +430,8 @@ Endpoint, cron, and playground custom headers are stored as **plain JSON in Post
 
 ## GET Requests & Query Parameters
 
-- **Incoming `GET` sources (`allow_get`):** Enable **Accept GET requests** on a source to accept `GET /webhook/:source` or `GET /webhook/:workspace/:source` requests. GET is stored the same way as POST: the request body is kept as received (usually empty) and the query string is stored on the event. Sources default to `POST`-only; `GET` events for sources with `allow_get = false` are rejected during drain.
-- **Incoming query parameters:** Query strings on `POST` or `GET` `/webhook/:source` are stored with the event and forwarded on the destination URL as received. Transforms can read `query` / `query_string` and change them by returning `query` or `query_string`, or by mutating `query`. If a transform leaves them unchanged, the original query string is appended to the endpoint URL.
+- **Incoming `GET` sources (`allow_get`):** Enable **Accept GET requests** on a source to accept `GET /webhook/:domain_id/:workspace/:source` requests. GET is stored the same way as POST: the request body is kept as received (usually empty) and the query string is stored on the event. Sources default to `POST`-only; `GET` events for sources with `allow_get = false` are rejected during drain.
+- **Incoming query parameters:** Query strings on `POST` or `GET` `/webhook/:domain_id/:workspace/:source` are stored with the event and forwarded on the destination URL as received. Transforms can read `query` / `query_string` and change them by returning `query` or `query_string`, or by mutating `query`. If a transform leaves them unchanged, the original query string is appended to the endpoint URL.
 - **Outgoing `GET` endpoints (`http_method: "GET"`):** Select **GET (forward query string, no body)** on an endpoint to send HTTP GET with the forwarded query string appended to the target URL. The payload is not sent as a request body. `content-type` and `content-length` headers are stripped. Outgoing URLs are limited to **8,192 characters**. Avoid putting secrets in `GET` query strings because proxies and web servers commonly log URLs.
 
 ---
@@ -482,7 +484,7 @@ HookRelay separates user-facing organization settings from global platform and S
 |---|---|---|---|
 | **Operations → Settings** | `/settings/*` | Organization (name, read-only `domain_id`, members, invitations, pool subscriptions, audit log), Workspaces, Backup & Restore, Account, About | All authenticated users |
 | **Administration → Platform Settings** | `/platform/*` | Retry & Backoff, Worker & Circuit, Limits, Kafka Reply, Data Retention, Transform Sandbox, SMTP Email, SSO / OIDC | Site Admin organization (or all users when auth is disabled for runtime/delivery tabs) |
-| **Administration → Site Admin** | `/site-admin/*` | Organizations (CRUD, `domain_id`, suspend, impersonate), Common Pool sources & events, Global Users, Global Audit Log | Site Admin organization only |
+| **Administration → Site Admin** | `/site-admin/*` | Organizations (CRUD, 4-letter `domain_id`, suspend, impersonate), Common Pool sources (`/webhook/pool/default/:source`) & events, Global Users, Global Audit Log | Site Admin organization only |
 
 When testing a non-`main` branch with `docker-compose.yml`, override the build context URL (because `docker-compose.yml` defaults to `#main` on GitHub):
 

@@ -20,11 +20,11 @@ The ledger transform stamps `joined_from` with the originating source name so yo
 ## Try it
 
 ```bash
-curl -X POST http://127.0.0.1:9090/webhook/set-join-shop \
+curl -X POST http://127.0.0.1:9090/webhook/default/default/set-join-shop \
   -H "content-type: application/json" \
   -d "{\"type\":\"order.paid\",\"id\":\"ord_9\"}"
 
-curl -X POST http://127.0.0.1:9090/webhook/set-join-billing \
+curl -X POST http://127.0.0.1:9090/webhook/default/default/set-join-billing \
   -H "content-type: application/json" \
   -d "{\"type\":\"invoice.paid\",\"id\":\"inv_3\"}"
 ```

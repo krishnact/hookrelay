@@ -10,9 +10,10 @@ All `/api/*` routes require HTTP Basic Auth when `HOOKRELAY_USERNAME` & `HOOKREL
 
 | Method | Endpoint | Auth | Description |
 |---|---|---|---|
-| `POST` | `/webhook/:source` | Token (if linked) + Signature | Durably spool incoming webhook (`202 Accepted`, `401` if invalid/missing linked auth token, `409` if forwarding loop headers detected unless `ALLOW_WEBHOOK_LOOPS=true`, or `503` with `Retry-After: 5` when draining) |
+| `POST` / `GET` | `/webhook/:domain_id/:workspace/:source` | Token (if linked) + Signature | Durably spool incoming webhook (`202 Accepted`, `401` if invalid/missing linked auth token, `404` if org/workspace not found, `409` if forwarding loop headers detected unless `ALLOW_WEBHOOK_LOOPS=true`, or `503` with `Retry-After: 5` when draining). Matches `:domain_id` or org `slug` (case-insensitive). |
+| `POST` / `GET` | `/webhook/pool/default/:source` | Token (if linked) + Signature | Common pool ingestion (`org_site_admin` uses reserved `domain_id = 'pool'`). Verified once, then routed by `(pool_source, domain_id, event_type)` to all matching active endpoints of the target organization. |
 
-Accepted token headers: `Authorization: Bearer <token>`, `X-API-Key: <token>`, or `X-HookRelay-Token: <token>`.
+Accepted token headers: `Authorization: Bearer <token>`, `X-API-Key: <token>`, or `X-HookRelay-Token: <token>`. Legacy 1- and 2-segment webhook routes have been removed.
 
 ---
 
@@ -41,17 +42,32 @@ See [Users, Roles & SSO / OIDC](./auth-and-sso.md) for the full RBAC matrix and 
 | `POST` | `/api/auth/login` | Public | Authenticate env admin or local DB user (`hr_session` cookie) |
 | `POST` | `/api/auth/logout` | Public | Revoke DB session and clear `hr_session` cookie |
 | `POST` | `/api/auth/change-password` | Local DB User | Change own password and revoke all other active sessions. SSO accounts are rejected. |
-| `GET` | `/api/auth/domain-profiles` | Authenticated | Return the current user's own domain profile (`display_name`, `domain_id`) |
-| `PUT` | `/api/auth/profile` | Local DB User | Change the current user's unique `domain_id` (`{ domain_id }`; returns `409` on collision) |
+| `GET` | `/api/auth/domain-profiles` | Authenticated | Return only the active organization's domain profile (`display_name`, `domain_id`) |
+| `POST` | `/api/auth/switch-organization` | Authenticated | Switch the session's active organization (`{ organization_id }`) |
 | `GET` | `/api/auth/oidc/providers` | Public | Enabled SSO provider buttons (`id`, `slug`, `name`, `provider_type`) |
 | `GET` | `/api/auth/oidc/:slug/start` | Public | Start OIDC Authorization Code + PKCE (`S256`) flow |
-| `GET` | `/api/auth/oidc/:slug/callback` | Public | Validate `state`/`nonce`/PKCE, link/provision user, set `hr_session` cookie |
-| `GET` / `POST` | `/api/users` | Env Admin | List or create local DB users (`role`: `view` \| `admin`) |
-| `PUT` / `DELETE` | `/api/users/:id` | Env Admin | Update role/active status (disabling revokes sessions) or delete user |
-| `POST` | `/api/users/:id/reset-password` | Env Admin | Reset user password and revoke all active sessions |
-| `GET` / `POST` | `/api/oidc-providers` | Env Admin | List or create OIDC/SSO providers (never returns `client_secret`) |
-| `PUT` / `DELETE` | `/api/oidc-providers/:id` | Env Admin | Update or delete an OIDC/SSO provider |
-| `POST` | `/api/oidc-providers/:id/test` | Env Admin | Run live OIDC Discovery check against `issuer_url` |
+| `GET` | `/api/auth/oidc/:slug/callback` | Public | Validate `state`/`nonce`/PKCE, link/provision user (email used as username by default), set `hr_session` cookie |
+| `GET` / `POST` | `/api/users` | Env Admin / Site Admin `super_admin` | List or create local DB users in `org_default` (`role`: `operator` \| `admin`; email usernames allowed, 3–200 chars) |
+| `PUT` / `DELETE` | `/api/users/:id` | Env Admin / Site Admin `super_admin` | Update role/active status (disabling revokes sessions) or delete user |
+| `POST` | `/api/users/:id/reset-password` | Env Admin / Site Admin `super_admin` | Reset user password and revoke all active sessions |
+| `GET` / `POST` | `/api/oidc-providers` | Site Admin (`support` read-only) | List or create OIDC/SSO providers (never returns `client_secret`) |
+| `PUT` / `DELETE` | `/api/oidc-providers/:id` | Site Admin (`admin` / `super_admin`) | Update or delete an OIDC/SSO provider |
+| `POST` | `/api/oidc-providers/:id/test` | Site Admin (`admin` / `super_admin`) | Run live OIDC Discovery check against `issuer_url` |
+| `GET` / `POST` | `/api/admin/organizations` | Site Admin (`support` read-only) | List or create organizations (auto-generates 4-letter lowercase `domain_id`; `pool` is reserved) |
+| `PUT` / `DELETE` | `/api/admin/organizations/:id` | Site Admin (`super_admin` to delete) | Edit org name, `domain_id`, `transform_mode`, suspend/activate, or delete non-default org |
+| `POST` / `DELETE` | `/api/admin/impersonation` | Site Admin (`super_admin` / `admin` / `support`) | Start or exit server-side impersonation of a standard org as `admin` or `operator` |
+| `GET` / `POST` | `/api/admin/pool-sources` | Site Admin (`support` read-only) | List or create common pool sources (`/webhook/pool/default/:source`) |
+| `GET` | `/api/admin/pool-events` | Site Admin | Inspect raw common pool events and `pool_routing_status` (`routed` / `unrouted`) |
+| `GET` | `/api/admin/audit-logs` | Site Admin | View global cross-organization audit log |
+| `GET` / `PUT` / `POST` | `/api/admin/smtp`, `/api/admin/smtp/test` | Site Admin (`support` read-only) | Configure or test optional SMTP email for invitations |
+| `GET` / `PUT` | `/api/admin/transform-settings` | Site Admin (`support` read-only) | Configure global `TRANSFORM_SANDBOX_MODE` and VM pool settings; returns live pool stats |
+| `GET` / `PUT` | `/api/organizations/:orgId` | Org Member / Org Admin | View org details or rename org (`domain_id` is Site Admin only) |
+| `GET` / `PUT` / `DELETE` | `/api/organizations/:orgId/members[/:userId]` | Org Member / Org Admin | List members, update role, or remove member |
+| `GET` / `POST` | `/api/organizations/:orgId/invitations` | Org Admin | List or create invitations (always returns one-time copyable `/invite/:token` link) |
+| `POST` | `/api/organizations/:orgId/invitations/:id/{resend,revoke}` | Org Admin | Rotate token & resend email, or revoke a pending invitation |
+| `GET` / `POST` / `DELETE` | `/api/organizations/:orgId/pool-subscriptions[/:subId]` | Org Member / Org Admin | Subscribe org endpoints/routers to a common pool source + `event_type` |
+| `GET` | `/api/organizations/:orgId/audit-logs` | Org Admin / Site Admin | View org audit log (impersonation entries gated by `HOOKRELAY_AUDIT_SHOW_IMPERSONATION_TO_ORGS`) |
+| `GET` / `POST` | `/api/invitations/:token`, `.../accept` | Public | Preview invitation or accept (signed-in user or new account signup; email defaults as username) |
 | `GET` / `PUT` / `DELETE` | `/api/settings/limits` | View (GET) / Admin | Read, live-override in PostgreSQL, or reset runtime limits to ENV defaults |
 | `GET` / `PUT` / `DELETE` | `/api/settings/kafka-reply` | View (GET) / Admin | Read, live-override, or reset Kafka reply connection settings. GET never returns the SASL password. |
 | `POST` | `/api/settings/kafka-reply/test` | Admin | Test the Kafka reply connection with the current form values |
@@ -63,7 +79,7 @@ See [Users, Roles & SSO / OIDC](./auth-and-sso.md) for the full RBAC matrix and 
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `GET` | `/api/events` | Paginated event list with filters (see below) |
+| `GET` | `/api/events` | Paginated event list with filters (see below). **Site Admin & Environment Admin see all events across all organizations and workspaces** (with optional `organization_id` / `workspace_id` filters); standard org users see only their active organization/workspace. |
 | `GET` | `/api/events/:id` | Event detail + deliveries. Each delivery includes `attempt_history` with the request/response method, URL, headers, and payload for every HTTP attempt |
 | `POST` | `/api/events/:id/replay` | Replay immediately to active matching endpoints. Does not re-apply `initial_delay_ms` (`operator` + `admin`) |
 | `DELETE` | `/api/events/:id` | Permanently delete an event (`admin` only; cascades to deliveries) |

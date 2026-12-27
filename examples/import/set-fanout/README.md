@@ -20,7 +20,7 @@ The router forwards every event from `set-fanout-store` to both destinations. Ea
 ## Try it
 
 ```bash
-curl -X POST http://127.0.0.1:9090/webhook/set-fanout-store \
+curl -X POST http://127.0.0.1:9090/webhook/default/default/set-fanout-store \
   -H "content-type: application/json" \
   -d "{\"type\":\"order.created\",\"id\":\"ord_1\",\"total\":42}"
 ```

@@ -4,9 +4,10 @@
 
 HookRelay supports **multi-organization (multi-tenant) operation** with a two-level hierarchy:
 
-- **Organizations** are the **security, billing, routing, and membership boundary**. Every organization owns a unique, Site-Admin-managed `domain_id`.
+- **Organizations** are the **security, billing, routing, and membership boundary**. Every organization owns a unique, Site-Admin-managed `domain_id` (auto-generated as **4 random lowercase letters**, e.g. `kmpq`; `pool` is reserved for common pool sources).
 - **Workspaces** live *inside* an organization purely for **house-cleaning and grouping** (e.g., `orders`, `billing`, `sandbox`). Artifacts in one workspace can be linked and reused by routers/tokens in another workspace **of the same organization**, never across organizations.
-- A single dedicated **Site Admin** organization (`org_site_admin`, slug `site-admin`) manages the platform, all other organizations, common pool sources, global settings, SMTP, transform sandbox policy, and impersonation.
+- A single dedicated **Site Admin** organization (`org_site_admin`, slug `site-admin`, reserved `domain_id = 'pool'`) manages the platform, all other organizations, common pool sources, global settings, SMTP, transform sandbox policy, and impersonation.
+- **Global event visibility:** When signed in as **Site Admin** (and not impersonating) or **Environment Admin** (`HOOKRELAY_USERNAME`), Events (`/api/events`), KPI/Analytics stats (`/api/stats`), and real-time SSE feeds (`/api/stream`) span **all organizations and workspaces** with an org `domain_id` badge on each row. Impersonating an organization scopes the session back down to that organization only.
 
 ```mermaid
 flowchart TB

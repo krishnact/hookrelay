@@ -19,7 +19,7 @@ When enabled, session cookies (`hr_session`) or HTTP Basic Auth protect the Dash
 
 **Routes that remain public by design:**
 
-- `POST /webhook/:source` — protected by named source auth tokens (when assigned) and/or provider HMAC signature verification
+- `POST /webhook/:domain_id/:workspace/:source` (and common pool `/webhook/pool/default/:source`) — protected by named source auth tokens (indexed per internal `workspace_id`, never shared across orgs) and/or provider HMAC signature verification
 - `GET` / `HEAD` `/healthz`, `/readyz`, `/api/health` — for Caddy / Docker / Kubernetes health probes
 - `OPTIONS *` — CORS preflight requests
 - `GET` / `HEAD` `/metrics` — requires `HOOKRELAY_METRICS_API_KEY` (`Authorization: Bearer` or `X-API-Key`), unless `HOOKRELAY_METRICS_PUBLIC=true`
@@ -33,7 +33,7 @@ In addition to provider HMAC signing secrets, hookrelay supports **named bearer/
 - **Multiple tokens per source:** Assign separate tokens per client (e.g. `mobile-app`, `web-frontend`) or run two tokens in parallel for zero-downtime key rotation.
 - **One token across multiple sources:** Share a single token across several internal sources (e.g. `orders` and `payments`).
 - **Hashed-only storage:** Tokens are generated as `hdt_<48 hex chars>` (or custom, min 16 chars) and stored only as **SHA-256 hashes** + a 12-char display prefix. Plaintext values are shown **once** on create/rotate.
-- **Accepted headers** on `POST /webhook/:source`:
+- **Accepted headers** on `POST /webhook/:domain_id/:workspace/:source`:
   - `Authorization: Bearer <token>`
   - `X-API-Key: <token>`
   - `X-HookRelay-Token: <token>`

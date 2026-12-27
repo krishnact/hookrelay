@@ -21,7 +21,7 @@ pipeline:
 
 output:
   http_client:
-    url: ${HOOKRELAY_INGEST_URL:http://ingest:9092/webhook/rabbit-orders}
+    url: ${HOOKRELAY_INGEST_URL:http://ingest:9092/webhook/default/default/rabbit-orders}
     verb: POST
     headers:
       Content-Type: application/json
