@@ -364,7 +364,7 @@ async function main() {
       if (!rtrCheck.rows[0]) {
         await client.query(
           `INSERT INTO routers (id, organization_id, workspace_id, name, notes, is_default, active)
-           VALUES ($1, $2, $3, 'default', 'Default router. New sources and endpoints join this router automatically.', 1, 1)`,
+           VALUES ($1, $2, $3, 'default', 'Default router (disabled by default). New sources and endpoints join this router automatically.', 1, 0)`,
           [`rtr_${nanoid(12)}`, SITE_ADMIN_ORG_ID, SITE_ADMIN_WS_ID],
         );
       }

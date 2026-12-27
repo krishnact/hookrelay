@@ -30,8 +30,14 @@ export async function ensureDefaultRouter(
   try {
     await db.query(
       `INSERT INTO routers (id, organization_id, workspace_id, name, notes, is_default, active)
-       VALUES ($1, $2, $3, $4, $5, 1, 1)`,
-      [id, resolvedOrgId, workspaceId, DEFAULT_ROUTER_NAME, 'Default router. New sources and endpoints join this router automatically.'],
+       VALUES ($1, $2, $3, $4, $5, 1, 0)`,
+      [
+        id,
+        resolvedOrgId,
+        workspaceId,
+        DEFAULT_ROUTER_NAME,
+        'Default router (disabled by default). New sources and endpoints join this router automatically.',
+      ],
     );
     return id;
   } catch (err) {
