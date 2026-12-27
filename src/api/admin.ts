@@ -16,6 +16,7 @@ import {
   getOrganizationByIdOrSlug,
   invalidateOrganizationCache,
   ORG_SLUG_REGEX,
+  RESERVED_DOMAIN_IDS,
   SITE_ADMIN_ORG_ID,
   serializeOrganization,
   type OrganizationDbRow,
@@ -108,6 +109,9 @@ export const adminRoutes: FastifyPluginAsync = async (fastify) => {
     }
     const { slug, name, transform_mode } = parsed.data;
     const explicitDomainId = parsed.data.domain_id?.toLowerCase() ?? null;
+    if (explicitDomainId && RESERVED_DOMAIN_IDS.has(explicitDomainId)) {
+      return reply.status(400).send({ error: `Domain ID "${explicitDomainId}" is reserved for the common pool.` });
+    }
     const id = `org_${nanoid(12)}`;
     const defaultWsId = `ws_${nanoid(12)}`;
 
@@ -175,6 +179,9 @@ export const adminRoutes: FastifyPluginAsync = async (fastify) => {
 
     const nextName = parsed.data.name ?? existing.name;
     const nextDomainId = parsed.data.domain_id ? parsed.data.domain_id.toLowerCase() : existing.domain_id;
+    if (!existing.is_site_admin && RESERVED_DOMAIN_IDS.has(nextDomainId)) {
+      return reply.status(400).send({ error: `Domain ID "${nextDomainId}" is reserved for the common pool.` });
+    }
     const nextStatus = parsed.data.status ?? existing.status;
     const nextTransformMode =
       'transform_mode' in parsed.data ? (parsed.data.transform_mode ?? null) : existing.transform_mode;
@@ -401,7 +408,7 @@ export const adminRoutes: FastifyPluginAsync = async (fastify) => {
       name: parsed.data.name,
       provider: parsed.data.provider,
       visibility: 'pool',
-      webhook_path: `/webhook/pool/${parsed.data.name}`,
+      webhook_path: `/webhook/pool/default/${parsed.data.name}`,
     });
   });
 

@@ -101,7 +101,7 @@ export async function seedSampleOrganizations(db: Pool): Promise<void> {
     );
   }
 
-  // 4. Common Pool Source (owned by Site Admin org; ingest at /webhook/pool/orders-pool?domain_id=acme)
+  // 4. Common Pool Source (owned by Site Admin org; ingest at /webhook/pool/default/orders-pool?domain_id=acme)
   await db.query(`
     INSERT INTO sources (id, organization_id, workspace_id, name, notes, provider, visibility, signing_secret, active)
     VALUES (

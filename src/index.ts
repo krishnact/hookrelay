@@ -153,7 +153,7 @@ program
 
       const displayHost = config.server.host === '0.0.0.0' ? 'localhost' : config.server.host;
       console.log('');
-      console.log(`  🪝 Webhook endpoint: http://${displayHost}:${config.server.port}/webhook/:source`);
+      console.log(`  🪝 Webhook endpoint: http://${displayHost}:${config.server.port}/webhook/:domain_id/:workspace/:source`);
       console.log(`  📊 Dashboard:        http://${displayHost}:${config.server.port}`);
       console.log(`  📡 API:              http://${displayHost}:${config.server.port}/api/health`);
       console.log('');

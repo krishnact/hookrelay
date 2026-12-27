@@ -805,6 +805,7 @@ export class WebhookSpool {
     );
     const workspace = wsRes.rows[0];
     if (!workspace) {
+      console.warn(`[hookrelay-spool] Rejected event ${envelope.event_id}: workspace "${workspaceSlug}" not found (source "${envelope.source_name}").`);
       return 'rejected';
     }
 
@@ -814,9 +815,11 @@ export class WebhookSpool {
     );
     const source = sourceRes.rows[0];
     if (!source) {
+      console.warn(`[hookrelay-spool] Rejected event ${envelope.event_id}: source "${envelope.source_name}" not found or inactive in workspace "${workspace.slug}" (${workspace.id}).`);
       return 'rejected';
     }
     if (envelope.headers['x-hookrelay-http-method'] === 'GET' && Number(source.allow_get) !== 1) {
+      console.warn(`[hookrelay-spool] Rejected event ${envelope.event_id}: GET not allowed on source "${source.name}" (${workspace.id}).`);
       return 'rejected';
     }
 
@@ -827,6 +830,7 @@ export class WebhookSpool {
         source.rate_limit_window_sec,
       );
       if (!rl.allowed) {
+        console.warn(`[hookrelay-spool] Rejected event ${envelope.event_id}: rate limited on source "${source.name}" (${workspace.id}).`);
         metrics.recordEventRateLimited(envelope.source_name);
         return 'rejected';
       }
@@ -839,6 +843,7 @@ export class WebhookSpool {
       const provider = getProvider(source.provider);
       signatureValid = provider.verify(source.signing_secret, envelope.headers, rawBody);
       if (!signatureValid) {
+        console.warn(`[hookrelay-spool] Rejected event ${envelope.event_id}: invalid ${source.provider} signature on source "${source.name}" (${workspace.id}).`);
         metrics.recordEventInvalidSignature(envelope.source_name);
         return 'rejected';
       }

@@ -5,16 +5,10 @@ import { verifySourceAuthToken } from '../auth-tokens.js';
 import { getLiveRuntimeLimits } from '../runtime-limits.js';
 import { DEFAULT_WORKSPACE_SLUG } from '../workspaces.js';
 import { incomingWebhookBody, rawQueryFromRequestUrl } from '../delivery/query-params.js';
-import {
-  resolveOrgWorkspaceWebhookTarget,
-  resolveTwoSegmentWebhookTarget,
-} from './resolve-target.js';
+import { resolveOrgWorkspaceWebhookTarget } from './resolve-target.js';
 
-interface WebhookParams {
-  source: string;
-}
-
-interface WorkspaceWebhookParams {
+interface OrgWorkspaceWebhookParams {
+  organization: string;
   workspace: string;
   source: string;
 }
@@ -22,9 +16,9 @@ interface WorkspaceWebhookParams {
 /**
  * Webhook ingestion routes backed by the durable write-ahead disk spool.
  *
- * Supports:
- * - POST /webhook/:workspace/:source (workspace-scoped)
- * - POST /webhook/:source (maps to the "default" workspace)
+ * Uses a single uniform 3-segment path for all organizations and common pool sources:
+ * - POST|GET /webhook/:domain_id/:workspace/:source (e.g. /webhook/obyw/default/stripe)
+ * - Common pool: /webhook/pool/default/:source (org_site_admin has domain_id = "pool")
  *
  * Incoming events are written + fsync'd to disk and read back with SHA-256
  * verification BEFORE returning 202 Accepted. PostgreSQL outages or maintenance
@@ -131,21 +125,7 @@ export default async function ingestionRoutes(fastify: FastifyInstance): Promise
     }
   };
 
-  fastify.post<{ Params: WebhookParams }>(
-    '/webhook/pool/:source',
-    async (request, reply) => {
-      return handleWebhook(request, reply, 'ws_site_admin', request.params.source);
-    },
-  );
-
-  fastify.get<{ Params: WebhookParams }>(
-    '/webhook/pool/:source',
-    async (request, reply) => {
-      return handleWebhook(request, reply, 'ws_site_admin', request.params.source);
-    },
-  );
-
-  fastify.post<{ Params: { organization: string; workspace: string; source: string } }>(
+  fastify.post<{ Params: OrgWorkspaceWebhookParams }>(
     '/webhook/:organization/:workspace/:source',
     async (request, reply) => {
       const wsId = await resolveOrgWorkspaceWebhookTarget(
@@ -155,14 +135,14 @@ export default async function ingestionRoutes(fastify: FastifyInstance): Promise
       );
       if (!wsId) {
         return reply.status(404).send({
-          error: `Workspace "${request.params.organization}/${request.params.workspace}" not found.`,
+          error: `Webhook target "${request.params.organization}/${request.params.workspace}" not found.`,
         });
       }
       return handleWebhook(request, reply, wsId, request.params.source);
     },
   );
 
-  fastify.get<{ Params: { organization: string; workspace: string; source: string } }>(
+  fastify.get<{ Params: OrgWorkspaceWebhookParams }>(
     '/webhook/:organization/:workspace/:source',
     async (request, reply) => {
       const wsId = await resolveOrgWorkspaceWebhookTarget(
@@ -172,50 +152,10 @@ export default async function ingestionRoutes(fastify: FastifyInstance): Promise
       );
       if (!wsId) {
         return reply.status(404).send({
-          error: `Workspace "${request.params.organization}/${request.params.workspace}" not found.`,
+          error: `Webhook target "${request.params.organization}/${request.params.workspace}" not found.`,
         });
       }
       return handleWebhook(request, reply, wsId, request.params.source);
-    },
-  );
-
-  fastify.post<{ Params: WorkspaceWebhookParams }>(
-    '/webhook/:workspace/:source',
-    async (request, reply) => {
-      const wsId = await resolveTwoSegmentWebhookTarget(fastify.db, request.params.workspace);
-      if (!wsId) {
-        return reply.status(404).send({
-          error: `Organization or workspace "${request.params.workspace}" not found.`,
-        });
-      }
-      return handleWebhook(request, reply, wsId, request.params.source);
-    },
-  );
-
-  fastify.get<{ Params: WorkspaceWebhookParams }>(
-    '/webhook/:workspace/:source',
-    async (request, reply) => {
-      const wsId = await resolveTwoSegmentWebhookTarget(fastify.db, request.params.workspace);
-      if (!wsId) {
-        return reply.status(404).send({
-          error: `Organization or workspace "${request.params.workspace}" not found.`,
-        });
-      }
-      return handleWebhook(request, reply, wsId, request.params.source);
-    },
-  );
-
-  fastify.post<{ Params: WebhookParams }>(
-    '/webhook/:source',
-    async (request, reply) => {
-      return handleWebhook(request, reply, DEFAULT_WORKSPACE_SLUG, request.params.source);
-    },
-  );
-
-  fastify.get<{ Params: WebhookParams }>(
-    '/webhook/:source',
-    async (request, reply) => {
-      return handleWebhook(request, reply, DEFAULT_WORKSPACE_SLUG, request.params.source);
     },
   );
 }

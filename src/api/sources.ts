@@ -217,15 +217,7 @@ function serializeSource(row: SourceRow) {
   const orgId = row.organization_id || 'org_default';
   const orgSlug = (row.organization_slug || 'default').toLowerCase();
   const orgDomainId = (row.organization_domain_id || orgSlug).toLowerCase();
-  const isDefaultOrg = orgId === 'org_default';
-  const webhookPath = isDefaultOrg
-    ? (wsSlug === 'default' ? `/webhook/${row.name}` : `/webhook/${wsSlug}/${row.name}`)
-    : (wsSlug === 'default'
-        ? `/webhook/${orgDomainId}/${row.name}`
-        : `/webhook/${orgDomainId}/${wsSlug}/${row.name}`);
-  const scopedWebhookPath = isDefaultOrg
-    ? `/webhook/${wsSlug}/${row.name}`
-    : `/webhook/${orgDomainId}/${wsSlug}/${row.name}`;
+  const uniformWebhookPath = `/webhook/${orgDomainId}/${wsSlug}/${row.name}`;
   return {
     id: row.id,
     organization_id: orgId,
@@ -246,8 +238,8 @@ function serializeSource(row: SourceRow) {
     endpoint_count: Number(row.endpoint_count),
     event_count: Number(row.event_count),
     auth_token_count: Number(row.auth_token_count ?? 0),
-    webhook_path: webhookPath,
-    scoped_webhook_path: scopedWebhookPath,
+    webhook_path: uniformWebhookPath,
+    scoped_webhook_path: uniformWebhookPath,
   };
 }
 

@@ -111,7 +111,7 @@ async function applySchema(pgPool: Pool): Promise<void> {
   await pgPool.query(`
     INSERT INTO organizations (id, slug, name, domain_id, is_site_admin, status)
     VALUES
-      ('org_site_admin', 'site-admin', 'Site Admin', 'site-admin', 1, 'active'),
+      ('org_site_admin', 'site-admin', 'Site Admin', 'pool', 1, 'active'),
       ('org_default', 'default', 'Default Organization', 'default', 0, 'active')
     ON CONFLICT (id) DO NOTHING
   `);

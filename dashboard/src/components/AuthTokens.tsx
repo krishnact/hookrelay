@@ -242,9 +242,7 @@ export function AuthTokens({
     }
   };
 
-  const orgPrefix = organizationDomainId && organizationDomainId !== 'default' ? `/${organizationDomainId}` : '';
-  const wsPrefix = activeWorkspaceSlug && activeWorkspaceSlug !== 'default' ? `/${activeWorkspaceSlug}` : '';
-  const sampleUrl = `${(import.meta as any).env.DEV ? 'http://localhost:9090' : window.location.origin}/webhook${orgPrefix}${wsPrefix}/${revealed?.sampleSource ?? 'my-source'}`;
+  const sampleUrl = `${(import.meta as any).env.DEV ? 'http://localhost:9090' : window.location.origin}/webhook/${organizationDomainId || 'default'}/${activeWorkspaceSlug || 'default'}/${revealed?.sampleSource ?? 'my-source'}`;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }} className="animate-fade-in">

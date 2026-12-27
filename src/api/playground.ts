@@ -99,10 +99,7 @@ export const playgroundRoutes: FastifyPluginAsync = async (fastify) => {
       [ws.organization_id],
     );
     const orgDomainId = orgRes.rows[0]?.domain_id || 'default';
-    const targetUrl =
-      ws.organization_id === 'org_default'
-        ? `/webhook/${encodeURIComponent(ws.slug)}/${encodeURIComponent(source.name)}`
-        : `/webhook/${encodeURIComponent(orgDomainId)}/${encodeURIComponent(ws.slug)}/${encodeURIComponent(source.name)}`;
+    const targetUrl = `/webhook/${encodeURIComponent(orgDomainId)}/${encodeURIComponent(ws.slug)}/${encodeURIComponent(source.name)}`;
 
     const injected = await fastify.inject({
       method: 'POST',

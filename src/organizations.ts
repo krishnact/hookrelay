@@ -5,7 +5,8 @@ const generateShortDomainLetters = customAlphabet('abcdefghijklmnopqrstuvwxyz', 
 
 export const SITE_ADMIN_ORG_ID = 'org_site_admin';
 export const SITE_ADMIN_ORG_SLUG = 'site-admin';
-export const SITE_ADMIN_DOMAIN_ID = 'site-admin';
+export const SITE_ADMIN_DOMAIN_ID = 'pool';
+export const RESERVED_DOMAIN_IDS = new Set(['pool']);
 export const DEFAULT_ORG_ID = 'org_default';
 export const DEFAULT_ORG_SLUG = 'default';
 export const ORG_SLUG_REGEX = /^[a-z0-9][a-z0-9-]{0,47}$/;

@@ -1122,7 +1122,7 @@ export function EventList({
                     <span style={{ fontSize: '12px' }}>
                       {hasFilters
                         ? 'Try adjusting or clearing the search filters above.'
-                        : 'Send a POST request to /webhook/:source to see events appear here.'}
+                        : 'Send a POST request to /webhook/:domain_id/:workspace/:source to see events appear here.'}
                     </span>
                   </div>
                 </td>

@@ -248,7 +248,7 @@ export function SiteAdminConsole({
               <div className="card-header">
                 <div>
                   <h2 className="card-title">Create Common Pool Source</h2>
-                  <p className="card-subtitle">Ingest at <code className="mono">/webhook/pool/&lt;name&gt;?domain_id=&lt;org_domain_id&gt;</code></p>
+                  <p className="card-subtitle">Ingest at <code className="mono">/webhook/pool/default/&lt;name&gt;?domain_id=&lt;org_domain_id&gt;</code></p>
                 </div>
               </div>
               <div className="card-body" style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'flex-end' }}>
@@ -278,7 +278,7 @@ export function SiteAdminConsole({
                   {poolSources.map((s) => (
                     <tr key={s.id}>
                       <td className="mono">{s.name}</td>
-                      <td className="mono" style={{ fontSize: '12px' }}>/webhook/pool/{s.name}</td>
+                      <td className="mono" style={{ fontSize: '12px' }}>/webhook/pool/default/{s.name}</td>
                       <td>{s.provider}</td>
                       <td>{s.subscription_count}</td>
                     </tr>

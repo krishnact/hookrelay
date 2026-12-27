@@ -98,7 +98,7 @@ export function WorkspaceSettings({
         });
         setFeedback({
           type: 'success',
-          message: `Created workspace "${created.name}". Webhook base path: /webhook/${created.slug}/:source`,
+          message: `Created workspace "${created.name}". Webhook base path: /webhook/${organizationDomainId || 'default'}/${created.slug}/:source`,
         });
         setDrawerOpen(false);
         await loadWorkspaces();
@@ -147,13 +147,8 @@ export function WorkspaceSettings({
               Group sources, endpoints, events, auth tokens, saved filters, and cron jobs inside your organization.
               Webhooks route via{' '}
               <code className="mono">
-                /webhook{organizationDomainId && organizationDomainId !== 'default' ? `/${organizationDomainId}` : ''}/&lt;workspace&gt;/&lt;source&gt;
-              </code>{' '}
-              (or{' '}
-              <code className="mono">
-                /webhook{organizationDomainId && organizationDomainId !== 'default' ? `/${organizationDomainId}` : ''}/&lt;source&gt;
-              </code>{' '}
-              for <code className="mono">default</code>).
+                /webhook/{organizationDomainId || 'default'}/&lt;workspace&gt;/&lt;source&gt;
+              </code>.
             </p>
           </div>
           {isAdmin && (
@@ -201,7 +196,7 @@ export function WorkspaceSettings({
                       </td>
                       <td>
                         <code className="mono" style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-                          /webhook{organizationDomainId && organizationDomainId !== 'default' ? `/${organizationDomainId}` : ''}{ws.slug === 'default' ? '' : `/${ws.slug}`}/:source
+                          /webhook/{organizationDomainId || 'default'}/{ws.slug}/:source
                         </code>
                       </td>
                       <td style={{ textAlign: 'right' }}>{ws.source_count ?? 0}</td>
@@ -279,7 +274,7 @@ export function WorkspaceSettings({
             <span className="field-hint">
               Webhook path:{' '}
               <code className="mono">
-                /webhook{organizationDomainId && organizationDomainId !== 'default' ? `/${organizationDomainId}` : ''}/{slug || 'billing-prod'}/&lt;source&gt;
+                /webhook/{organizationDomainId || 'default'}/{slug || 'billing-prod'}/&lt;source&gt;
               </code>
             </span>
           </div>

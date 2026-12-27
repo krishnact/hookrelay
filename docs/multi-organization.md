@@ -11,7 +11,7 @@ HookRelay supports **multi-organization (multi-tenant) operation** with a two-le
 ```mermaid
 flowchart TB
     SA["Site Admin Organization (is_site_admin = 1)"]
-    Pool["Common Pool Sources (/webhook/pool/:source)"]
+    Pool["Common Pool Sources (/webhook/pool/default/:source)"]
     SA --> Pool
     OrgA["Organization: Acme (domain_id: acme)"]
     OrgB["Organization: Beta (domain_id: beta)"]
@@ -31,7 +31,7 @@ This is the most important distinction in multi-organization HookRelay:
 | Concept | Direct Organization Sources & Routing | Common Pool Sources & Routing |
 |---|---|---|
 | **Who owns the source?** | A specific Organization (`visibility = 'organization'`) | Dedicated Site Admin Organization (`visibility = 'pool'`) |
-| **Ingestion URL** | `/webhook/:domain_id/:source` *(or `/webhook/:domain_id/:workspace/:source` for non-default workspaces; slug also accepted; `org_default` also supports `/webhook/:source`)* | `/webhook/pool/:source` |
+| **Ingestion URL** | `/webhook/:domain_id/:workspace/:source` *(also accepts `:org_slug`; e.g. `/webhook/obyw/default/stripe` or `/webhook/obyw/openhand/github`)* | `/webhook/pool/default/:source` *(uses reserved `domain_id = 'pool'`)* |
 | **Who calls it?** | External sender pushing webhooks **exclusively for one organization** | A **shared upstream platform** (SaaS, payment hub, internal event bus) sending events for **many organizations** into one URL |
 | **Signature / Auth Token verification** | Verified against that organization's source secret/tokens | Verified **once** against the pool source secret/tokens; resulting `signature_valid` and `auth_token_valid` flags propagate to each routed copy |
 | **How is the target Organization chosen?** | Implicitly by the URL (`:org` and `:workspace`) | Explicitly by **`domain_id`** (query param `?domain_id=...` → header `x-hookrelay-domain-id` → JSON payload field `domain_id`) |
@@ -41,7 +41,7 @@ This is the most important distinction in multi-organization HookRelay:
 
 ### When to use which?
 - Use **Direct Organization Sources + Routers** when each organization configures its own Stripe/GitHub/custom webhook URL, owns its signing secret, and runs its own router filters/transforms across its workspaces.
-- Use **Common Pool Sources** when one shared upstream sends events for *all* organizations to a single endpoint (e.g., `POST /webhook/pool/orders-pool?domain_id=acme`). You configure verification **once** in Site Admin, and HookRelay fans out isolated copies strictly to the organization owning `acme` across every matching active endpoint in that organization.
+- Use **Common Pool Sources** when one shared upstream sends events for *all* organizations to a single endpoint (e.g., `POST /webhook/pool/default/orders-pool?domain_id=acme`). You configure verification **once** in Site Admin, and HookRelay fans out isolated copies strictly to the organization owning `acme` across every matching active endpoint in that organization.
 
 ### Common Pool routing precedence
 
@@ -73,11 +73,10 @@ HookRelay prevents collisions across organizations at **five layers**:
    - `sources` has `UNIQUE (workspace_id, name)` — Org A and Org B can both have a source named `stripe`.
    - `endpoints` has `UNIQUE (workspace_id, url)` — Org A and Org B can both forward to `https://api.example.com/hook`.
    - `routers`, `auth_tokens`, and `cron_jobs` are all `UNIQUE (workspace_id, name)`.
-2. **Collision-free ingestion URLs** (`src/ingestion/routes.ts` & `src/ingestion/resolve-target.ts`):
-   - **Organization-scoped direct route (default workspace):** `/webhook/:domain_id/:source` (also accepts `:org_slug`) resolves that organization's default workspace ID (`ws_...`) before spooling/draining.
-   - **Organization + workspace direct route:** `/webhook/:domain_id/:workspace/:source` (also accepts `:org_slug`) matches `(LOWER(o.domain_id) = $1 OR LOWER(o.slug) = $1) AND LOWER(w.slug) = $2` and resolves to the unique internal `workspace.id` (`ws_...`).
-   - **Common pool route:** `/webhook/pool/:source` is a static prefix matched ahead of `/webhook/:workspace/:source` and always resolves strictly to `ws_site_admin`.
-   - **Legacy `org_default` routes:** `/webhook/:source` and `/webhook/:workspace/:source` (when the first segment does not match an organization's `domain_id` or `slug`) resolve inside `org_default` only.
+2. **Collision-free uniform 3-segment ingestion URLs** (`src/ingestion/routes.ts` & `src/ingestion/resolve-target.ts`):
+   - **Single route for everything:** `/webhook/:domain_id/:workspace/:source` (also accepts `:org_slug`) matches `(LOWER(o.domain_id) = $1 OR LOWER(o.slug) = $1) AND LOWER(w.slug) = $2` and resolves to the unique internal `workspace.id` (`ws_...`).
+   - **Common pool route:** The Site Admin organization uses the reserved `domain_id = 'pool'` (enforced so no standard organization can use `pool`), so common pool sources resolve cleanly through the exact same route: `/webhook/pool/default/:source`.
+   - **No legacy 1- or 2-segment ambiguity:** Only the 3-segment path is accepted — every segment always has one fixed meaning (`domain_id` / `workspace_slug` / `source_name`).
    - **Auth token cache isolation:** Both `src/auth-tokens.ts` and `src/ingestion/token-cache.ts` index tokens by internal `workspace_id` (plus `workspace_slug` for `org_default` only), so identical source names across organizations never share or bypass auth tokens.
 3. **Strict `organization_id` ownership checks on artifact links**:
    - Router membership (`router_sources`, `router_endpoints`) and auth token bindings (`source_auth_tokens`) verify `organization_id = $1` for every linked ID. Artifacts can be reused across workspaces **inside the same organization**, never across organizations.
@@ -89,7 +88,7 @@ HookRelay prevents collisions across organizations at **five layers**:
    - `domain_id` belongs to the `organizations` table and is **read-only for organization members** (editable only by Site Admin).
    - On `POST /api/endpoints` and `PUT /api/endpoints/:id`, non-Site-Admin callers cannot assign or change an endpoint to another organization's `domain_id` (`403`).
 
-> **Note:** Always use `/webhook/:org/:workspace/:source` for non-default organizations, and `/webhook/pool/:source` for common pool ingestion. Avoid naming a workspace `pool` in `org_default` since `/webhook/pool/:source` is reserved.
+> **Note:** Always use the uniform 3-segment format `/webhook/:domain_id/:workspace/:source` (and `/webhook/pool/default/:source` for common pool sources). The `pool` `domain_id` is reserved for the Site Admin organization.
 
 ---
 
@@ -335,7 +334,7 @@ To seed sample organizations, users, a common pool source, and routes idempotent
 
 ```bash
 # Common pool routing -> fans out to BOTH Acme workspaces only (never Beta)
-curl -X POST "http://localhost:3000/webhook/pool/orders-pool?domain_id=acme" \
+curl -X POST "http://localhost:3000/webhook/pool/default/orders-pool?domain_id=acme" \
   -H "Content-Type: application/json" \
   -d '{"event_type":"order.created","order_id":"ord_1001"}'
 

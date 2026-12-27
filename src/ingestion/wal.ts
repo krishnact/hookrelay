@@ -950,15 +950,22 @@ export class SegmentedWal {
       [workspaceSlug],
     );
     const workspace = wsRes.rows[0];
-    if (!workspace) return 'rejected';
+    if (!workspace) {
+      console.warn(`[hookrelay-wal] Rejected event ${envelope.event_id}: workspace "${workspaceSlug}" not found (source "${envelope.source_name}").`);
+      return 'rejected';
+    }
 
     const sourceRes = await db.query<Source>(
       'SELECT * FROM sources WHERE workspace_id = $1 AND name = $2 AND active = 1',
       [workspace.id, envelope.source_name],
     );
     const source = sourceRes.rows[0];
-    if (!source) return 'rejected';
+    if (!source) {
+      console.warn(`[hookrelay-wal] Rejected event ${envelope.event_id}: source "${envelope.source_name}" not found or inactive in workspace "${workspace.slug}" (${workspace.id}).`);
+      return 'rejected';
+    }
     if (envelope.headers['x-hookrelay-http-method'] === 'GET' && Number(source.allow_get) !== 1) {
+      console.warn(`[hookrelay-wal] Rejected event ${envelope.event_id}: GET not allowed on source "${source.name}" (${workspace.id}).`);
       return 'rejected';
     }
 
@@ -969,6 +976,7 @@ export class SegmentedWal {
         source.rate_limit_window_sec,
       );
       if (!rl.allowed) {
+        console.warn(`[hookrelay-wal] Rejected event ${envelope.event_id}: rate limited on source "${source.name}" (${workspace.id}).`);
         metrics.recordEventRateLimited(envelope.source_name);
         return 'rejected';
       }
@@ -981,6 +989,7 @@ export class SegmentedWal {
       const provider = getProvider(source.provider);
       signatureValid = provider.verify(source.signing_secret, envelope.headers, rawBody);
       if (!signatureValid) {
+        console.warn(`[hookrelay-wal] Rejected event ${envelope.event_id}: invalid ${source.provider} signature on source "${source.name}" (${workspace.id}).`);
         metrics.recordEventInvalidSignature(envelope.source_name);
         return 'rejected';
       }

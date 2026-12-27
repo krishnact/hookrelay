@@ -179,8 +179,8 @@ export class CronScheduler {
       } else if (job.target_type === 'webhook') {
         if (!job.source_name) throw new Error('source_name is required for webhook cron jobs');
         const wsId = job.workspace_id || 'ws_default';
-        const wsRes = await this.db.query<{ slug: string; organization_id: string; domain_id: string }>(
-          `SELECT w.slug, w.organization_id, COALESCE(o.domain_id, 'default') AS domain_id
+        const wsRes = await this.db.query<{ slug: string; domain_id: string }>(
+          `SELECT w.slug, COALESCE(o.domain_id, 'default') AS domain_id
            FROM workspaces w
            LEFT JOIN organizations o ON o.id = w.organization_id
            WHERE w.id = $1
@@ -188,7 +188,6 @@ export class CronScheduler {
           [wsId],
         );
         const wsSlug = wsRes.rows[0]?.slug || 'default';
-        const wsOrgId = wsRes.rows[0]?.organization_id || 'org_default';
         const wsDomainId = wsRes.rows[0]?.domain_id || 'default';
         const srcRes = await this.db.query<Source>(
           'SELECT * FROM sources WHERE workspace_id = $1 AND name = $2',
@@ -209,10 +208,7 @@ export class CronScheduler {
         }
 
         if (this.app) {
-          const targetUrl =
-            wsOrgId === 'org_default'
-              ? `/webhook/${encodeURIComponent(wsSlug)}/${encodeURIComponent(source.name)}`
-              : `/webhook/${encodeURIComponent(wsDomainId)}/${encodeURIComponent(wsSlug)}/${encodeURIComponent(source.name)}`;
+          const targetUrl = `/webhook/${encodeURIComponent(wsDomainId)}/${encodeURIComponent(wsSlug)}/${encodeURIComponent(source.name)}`;
           const injected = await this.app.inject({
             method: 'POST',
             url: targetUrl,

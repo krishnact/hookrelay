@@ -82,9 +82,7 @@ export function SourceForm({
   const webhookBaseUrl = getWebhookBaseUrl();
   const orgDomain = editingSource?.organization_domain_id ?? organizationDomainId ?? 'default';
   const wsSlug = editingSource?.workspace_slug ?? activeWorkspaceSlug ?? 'default';
-  const orgPrefix = orgDomain && orgDomain !== 'default' ? `/${orgDomain}` : '';
-  const wsPrefix = wsSlug && wsSlug !== 'default' ? `/${wsSlug}` : '';
-  const webhookPreviewPath = `/webhook${orgPrefix}${wsPrefix}/${name.trim() || 'my-source'}`;
+  const webhookPreviewPath = `/webhook/${orgDomain}/${wsSlug}/${name.trim() || 'my-source'}`;
   const selectedProvider = PROVIDERS.find((p) => p.value === provider) ?? PROVIDERS[0];
 
   useEffect(() => {

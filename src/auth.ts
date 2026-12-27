@@ -603,10 +603,7 @@ export function isPublicRoute(method: string, routeUrl: string | undefined): boo
     return true;
   }
   if (
-    (routeUrl === '/webhook/:source' ||
-      routeUrl === '/webhook/:workspace/:source' ||
-      routeUrl === '/webhook/:organization/:workspace/:source' ||
-      routeUrl === '/webhook/pool/:source') &&
+    routeUrl === '/webhook/:organization/:workspace/:source' &&
     (method === 'POST' || method === 'GET')
   ) {
     return true;
