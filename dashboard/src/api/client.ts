@@ -253,7 +253,7 @@ export const api = {
 
   // Retry & Delivery Settings
   getRetrySettings: () => request('/api/settings/retry'),
-  updateRetrySettings: (data: Record<string, number>) =>
+  updateRetrySettings: (data: Record<string, number | string | boolean | undefined>) =>
     request('/api/settings/retry', { method: 'PUT', body: JSON.stringify(data) }),
   resetRetrySettings: () => request('/api/settings/retry', { method: 'DELETE' }),
 
