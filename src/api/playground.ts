@@ -94,9 +94,16 @@ export const playgroundRoutes: FastifyPluginAsync = async (fastify) => {
       signedWithHeader = sig.header;
     }
 
+    const orgRes = await db.query<{ domain_id: string }>(
+      'SELECT domain_id FROM organizations WHERE id = $1 LIMIT 1',
+      [ws.organization_id],
+    );
+    const orgDomainId = orgRes.rows[0]?.domain_id || 'default';
+    const targetUrl = `/webhook/${encodeURIComponent(orgDomainId)}/${encodeURIComponent(ws.slug)}/${encodeURIComponent(source.name)}`;
+
     const injected = await fastify.inject({
       method: 'POST',
-      url: `/webhook/${encodeURIComponent(ws.slug)}/${encodeURIComponent(source.name)}`,
+      url: targetUrl,
       headers,
       payload: rawBody,
     });

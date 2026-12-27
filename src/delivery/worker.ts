@@ -8,13 +8,18 @@ import { CircuitBreaker } from './circuit-breaker.js';
 import { getNextRetryDelay, shouldRetry } from './retry.js';
 import { getDeliverySettings, settingsEvents } from './settings.js';
 import { EndpointRateLimiter } from './rate-limiter.js';
-import { applyTransform, resolveDynamicEndpointUrl } from './transform.js';
+import { applyTransform, checkoutBatchTransformContext, resolveDynamicEndpointUrl } from './transform.js';
 import { parseTransformFailurePolicy } from './transform-failure.js';
 import { deliveryExcludedByDecisions } from './router-dispatch.js';
 import { buildDeliveryContext, renderHeadersTemplate } from './templates.js';
 import { appendRawQueryToUrl } from './query-params.js';
 import { deliverHttp } from './http-client.js';
-import { recordDeliveryAttempt } from './attempt-log.js';
+import {
+  recordDeliveryAttempt,
+  recordDeliveryAttemptsBatch,
+  resolveAttemptBodyStoragePolicy,
+  type DeliveryAttemptRecord,
+} from './attempt-log.js';
 import {
   drainKafkaReplyOutbox,
   enqueueKafkaReply,
@@ -27,7 +32,10 @@ import {
   KAFKA_REPLY_NOTIFY_CHANNEL,
 } from './kafka-reply-settings.js';
 import { metrics } from '../metrics.js';
-import { firstEligibleDueSql } from './delay.js';
+import { firstEligibleDueSql, retryBackoffDueSql } from './delay.js';
+import { tryGetRedis } from '../redis.js';
+import { wakeChannelName } from '../wake-coalescer.js';
+import type { Redis } from 'ioredis';
 
 export const deliveryEvents = new EventEmitter();
 
@@ -56,6 +64,7 @@ export class DeliveryWorker {
   private intervalId: NodeJS.Timeout | null = null;
   private heartbeatIntervalId: NodeJS.Timeout | null = null;
   private listenClient: Client | null = null;
+  private redisWakeSub: Redis | null = null;
   private immediateScheduled = false;
   private immediateId: NodeJS.Immediate | null = null;
   private batchFlushTimerId: NodeJS.Timeout | null = null;
@@ -104,6 +113,7 @@ export class DeliveryWorker {
   private totalDispatched = 0;
   private totalCompleted = 0;
   private totalErrors = 0;
+  private lastReapAtMs = 0;
 
   private readonly onQueueWake = (): void => {
     this.wake();
@@ -269,6 +279,30 @@ export class DeliveryWorker {
     }
   }
 
+  private async startRedisWakeSubscriber(): Promise<void> {
+    if (!this.isStarted) return;
+    const redis = tryGetRedis();
+    if (!redis || typeof redis.duplicate !== 'function') return;
+    try {
+      const sub = redis.duplicate();
+      const channel = wakeChannelName();
+      sub.on('message', (msgChannel: string) => {
+        if (msgChannel === channel) {
+          this.wake();
+        }
+      });
+      sub.on('error', (err: Error) => {
+        console.warn(`[hookrelay-worker:${this.workerId}] Redis wake subscriber error: ${err.message}`);
+      });
+      await sub.subscribe(channel);
+      this.redisWakeSub = sub;
+    } catch (err) {
+      console.warn(
+        `[hookrelay-worker:${this.workerId}] Could not subscribe to Redis wake channel; relying on PG LISTEN/poll: ${(err as Error).message}`,
+      );
+    }
+  }
+
   async start(): Promise<void> {
     if (this.isStarted) return;
     this.isStarted = true;
@@ -283,6 +317,7 @@ export class DeliveryWorker {
     await startKafkaReplyPublisher();
     this.schedulePoll(initial.poll_interval);
     await this.startPgListener();
+    await this.startRedisWakeSubscriber();
     await this.reportHeartbeat();
     this.heartbeatIntervalId = setInterval(() => {
       void this.reportHeartbeat();
@@ -386,6 +421,13 @@ export class DeliveryWorker {
       const c = this.listenClient;
       this.listenClient = null;
       await c.end().catch(() => {});
+    }
+    if (this.redisWakeSub) {
+      const sub = this.redisWakeSub;
+      this.redisWakeSub = null;
+      await sub.quit().catch(() => {
+        sub.disconnect();
+      });
     }
   }
 
@@ -592,62 +634,129 @@ export class DeliveryWorker {
   }
 
   /**
-   * Claim due deliveries safely across multiple worker pods using PostgreSQL
-   * FOR UPDATE SKIP LOCKED, skipping endpoints currently at their in-flight cap
-   * so slow receivers never starve healthy receivers.
+   * Reclaim stale locks left behind by crashed workers outside the hot claim query
+   * so idx_deliveries_due_unlocked remains tight and index-only friendly.
+   */
+  async reclaimStaleLocks(force = false): Promise<number> {
+    const nowMs = Date.now();
+    if (!force && nowMs - this.lastReapAtMs < 30_000) return 0;
+    this.lastReapAtMs = nowMs;
+    const staleLockCutoff = new Date(nowMs - STALE_LOCK_MS).toISOString();
+    try {
+      const res = await this.db.query(
+        `UPDATE deliveries
+         SET locked_by = NULL, locked_at = NULL, lock_token = NULL
+         WHERE locked_at IS NOT NULL
+           AND locked_at < $1::timestamptz
+           AND status IN ('pending', 'retrying')`,
+        [staleLockCutoff],
+      );
+      return res.rowCount ?? 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * Claim due deliveries safely across multiple worker pods using bounded LATERAL
+   * per-endpoint index scans and FOR UPDATE SKIP LOCKED, skipping endpoints
+   * currently at their in-flight cap so slow receivers never starve healthy ones.
    */
   async dispatchQueue(settings: DeliveryConfig): Promise<number> {
     await drainKafkaReplyOutbox(this.db, this.workerId);
     const availableSlots = Math.max(0, settings.concurrency - this.inFlightIds.size);
     if (availableSlots === 0) return 0;
 
+    // Periodically clear crashed worker locks using idx_deliveries_locked
+    void this.reclaimStaleLocks();
+
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const circuitCutoff = new Date(nowMs - settings.circuit_cooldown_ms).toISOString();
-    const staleLockCutoff = new Date(nowMs - STALE_LOCK_MS).toISOString();
     const fetchLimit = Math.min(Math.max(availableSlots * 10, 200), 1000);
+    const perEndpointLimit = Math.min(Math.max(availableSlots * 2, 50), 250);
     const saturatedEndpointIds = this.getSaturatedEndpointIds(settings);
 
-    // Fetch candidate due rows (excluding saturated endpoints + reclaiming stale locks) using SKIP LOCKED
+    const duePredicate = `d.endpoint_id = e.id
+      AND d.status IN ('pending', 'retrying')
+      AND d.locked_at IS NULL
+      AND ${firstEligibleDueSql('d', '$1::timestamptz')}
+      AND ${retryBackoffDueSql('d', '$1::timestamptz')}`;
+
+    // Bounded per-endpoint LATERAL claim query avoids scanning/sorting massive backlogs
     const dueDeliveries = await withTransaction(async (client) => {
       const res = await client.query(
-        `WITH ranked AS (
-           SELECT d.id,
-                  ROW_NUMBER() OVER (
-                    PARTITION BY d.endpoint_id
-                    ORDER BY
-                      CASE WHEN e.drain_policy = 'fifo' THEN COALESCE(d.next_retry_at, d.created_at) END ASC NULLS LAST,
-                      CASE WHEN e.drain_policy = 'lifo' THEN COALESCE(d.next_retry_at, d.created_at) END DESC NULLS LAST,
-                      CASE WHEN e.drain_policy = 'random' THEN random() END ASC NULLS LAST,
-                      d.created_at ASC
-                  ) AS rn
-           FROM deliveries d
-           JOIN endpoints e ON d.endpoint_id = e.id
+        `WITH eligible_endpoints AS (
+           SELECT e.id, e.drain_policy
+           FROM endpoints e
            WHERE e.active = 1
-             AND ${firstEligibleDueSql('d', '$1::timestamptz')}
-             AND (
-               (d.status = 'pending' AND (d.next_retry_at IS NULL OR d.next_retry_at <= $1::timestamptz))
-               OR (d.status = 'retrying' AND d.next_retry_at <= $1::timestamptz)
-             )
              AND (
                e.circuit_state != 'open'
                OR e.circuit_last_failure_at IS NULL
                OR e.circuit_last_failure_at <= $2::timestamptz
              )
-             AND (d.locked_at IS NULL OR d.locked_at < $3::timestamptz)
-             AND NOT (d.endpoint_id = ANY($6::text[]))
+             AND NOT (e.id = ANY($5::text[]))
+         ),
+         ranked AS MATERIALIZED (
+           SELECT c.id, c.rn
+           FROM eligible_endpoints e
+           CROSS JOIN LATERAL (
+             SELECT d.id, row_number() OVER () AS rn
+             FROM (
+               SELECT d.id
+               FROM deliveries d
+               WHERE ${duePredicate}
+                 AND e.drain_policy = 'fifo'
+               ORDER BY COALESCE(d.next_retry_at, d.created_at) ASC, d.created_at ASC
+               LIMIT $6
+             ) d
+           ) c
+           UNION ALL
+           SELECT c.id, c.rn
+           FROM eligible_endpoints e
+           CROSS JOIN LATERAL (
+             SELECT d.id, row_number() OVER () AS rn
+             FROM (
+               SELECT d.id
+               FROM deliveries d
+               WHERE ${duePredicate}
+                 AND e.drain_policy = 'lifo'
+               ORDER BY COALESCE(d.next_retry_at, d.created_at) DESC, d.created_at DESC
+               LIMIT $6
+             ) d
+           ) c
+           UNION ALL
+           SELECT c.id, c.rn
+           FROM eligible_endpoints e
+           CROSS JOIN LATERAL (
+             SELECT d.id, row_number() OVER () AS rn
+             FROM (
+               SELECT s.id
+               FROM (
+                 SELECT d.id
+                 FROM deliveries d
+                 WHERE ${duePredicate}
+                   AND e.drain_policy = 'random'
+                 LIMIT 200
+               ) s
+               ORDER BY random()
+               LIMIT $6
+             ) d
+           ) c
          ),
          candidates AS (
            SELECT d.id, r.rn
            FROM deliveries d
            JOIN ranked r ON d.id = r.id
+           WHERE d.status IN ('pending', 'retrying')
+             AND d.locked_at IS NULL
            ORDER BY r.rn ASC
-           LIMIT $4
+           LIMIT $3
            FOR UPDATE OF d SKIP LOCKED
          ),
          claimed AS (
            UPDATE deliveries d
-           SET locked_by = $5, locked_at = NOW(), lock_token = gen_random_uuid()::text
+           SET locked_by = $4, locked_at = NOW(), lock_token = gen_random_uuid()::text
            FROM candidates c
            WHERE d.id = c.id
            RETURNING d.*, c.rn
@@ -679,15 +788,18 @@ export class DeliveryWorker {
                 s.name AS source_name,
                 s.provider AS source_provider,
                 COALESCE(w.id, 'ws_default') AS workspace_id,
-                COALESCE(w.slug, 'default') AS workspace_slug
+                COALESCE(w.slug, 'default') AS workspace_slug,
+                COALESCE(ev.organization_id, w.organization_id, 'org_default') AS organization_id,
+                o.transform_mode AS organization_transform_mode
          FROM claimed c
          JOIN endpoints e ON c.endpoint_id = e.id
          JOIN routers r ON c.router_id = r.id
          JOIN events ev ON c.event_id = ev.id
          JOIN sources s ON ev.source_id = s.id
          LEFT JOIN workspaces w ON w.id = ev.workspace_id
+         LEFT JOIN organizations o ON o.id = COALESCE(ev.organization_id, w.organization_id, 'org_default')
          ORDER BY c.rn ASC`,
-        [nowIso, circuitCutoff, staleLockCutoff, fetchLimit, this.workerId, saturatedEndpointIds],
+        [nowIso, circuitCutoff, fetchLimit, this.workerId, saturatedEndpointIds, perEndpointLimit],
       );
       return res.rows;
     });
@@ -907,14 +1019,19 @@ export class DeliveryWorker {
       metrics.recordDeliveryRateLimited(first.endpoint_id);
       const nextRetryAt = new Date(Date.now() + limitResult.retryAfterMs).toISOString();
       const message = `Rate limited (${first.endpoint_rate_limit_count} per ${first.endpoint_rate_limit_window_sec}s); deferred`;
+      const ids = batch.map((d) => d.id);
+      const tokens = batch.map((d) => d.lock_token ?? null);
+      const updRes = await this.db.query<{ id: string }>(
+        `UPDATE deliveries d
+         SET next_retry_at = $1, last_error = $2, locked_by = NULL, locked_at = NULL, lock_token = NULL
+         FROM unnest($3::text[], $4::text[]) AS t(id, lock_token)
+         WHERE d.id = t.id AND d.lock_token IS NOT DISTINCT FROM t.lock_token
+         RETURNING d.id`,
+        [nextRetryAt, message, ids, tokens],
+      );
+      const updatedSet = new Set(updRes.rows.map((r) => r.id));
       for (const d of batch) {
-        const res = await this.db.query(
-          `UPDATE deliveries
-           SET next_retry_at = $1, last_error = $2, locked_by = NULL, locked_at = NULL, lock_token = NULL
-           WHERE id = $3 AND lock_token IS NOT DISTINCT FROM $4`,
-          [nextRetryAt, message, d.id, d.lock_token ?? null],
-        );
-        if ((res.rowCount ?? 0) === 0) {
+        if (!updatedSet.has(d.id)) {
           console.warn(`[hookrelay-worker:${this.workerId}] Ignored stale rate-limit defer for delivery ${d.id}`);
           continue;
         }
@@ -964,8 +1081,19 @@ export class DeliveryWorker {
     const endpointHeaders = renderHeadersTemplate(rawEndpointHeaders, batchCtx);
     const eventsEnvelope: unknown[] = [];
     const deliverableBatch: any[] = [];
+    const batchScripts = [
+      first.endpoint_transform_script,
+      ...batch.filter((d) => d.router_transformed_body == null).map((d) => d.router_transform_script),
+    ];
+    const batchVmCheckout = checkoutBatchTransformContext(
+      first.organization_id ?? undefined,
+      first.organization_transform_mode ?? null,
+      batchScripts,
+    );
+    let batchVmHealthy = true;
 
-    for (const d of batch) {
+    try {
+      for (const d of batch) {
       let bodyStr: string = d.router_transformed_body ?? d.event_body;
       let queryStr: string = d.router_transformed_query ?? d.event_query ?? '';
       let eventHeaders: Record<string, string> = d.event_headers ? JSON.parse(d.event_headers) : {};
@@ -1022,6 +1150,9 @@ export class DeliveryWorker {
             eventType: d.event_type ?? null,
             sourceName: d.source_name ?? '',
             context: eventCtx,
+            organizationId: d.organization_id ?? undefined,
+            transformMode: d.organization_transform_mode ?? null,
+            vmCheckout: batchVmHealthy ? batchVmCheckout : null,
           });
           const excludedByRouter =
             stage.label === 'router' && deliveryExcludedByDecisions(d, transformed.decisions);
@@ -1078,6 +1209,7 @@ export class DeliveryWorker {
           eventHeaders = transformed.headers;
           queryStr = transformed.query;
         } catch (err) {
+          batchVmHealthy = false;
           const errorMsg = `${stage.label} transform error: ${(err as Error).message}`;
           if (transformPolicyForStage(d, stage.label) === 'passthrough') {
             continue;
@@ -1130,6 +1262,9 @@ export class DeliveryWorker {
         payload: payloadVal,
       });
       deliverableBatch.push({ ...d, outgoing_query: queryStr });
+    }
+    } finally {
+      batchVmCheckout?.release(batchVmHealthy);
     }
 
     if (eventsEnvelope.length === 0) return true;
@@ -1201,6 +1336,12 @@ export class DeliveryWorker {
     const completedAt = new Date().toISOString();
     const cappedBody = responseBody.substring(0, 10000);
 
+    const updateRows: Array<{
+      d: any;
+      attempts: number;
+      nextStatus: Delivery['status'];
+      nextRetryAt: string | null;
+    }> = [];
     for (const d of deliverableBatch) {
       const attempts = d.attempts + 1;
       let nextStatus: Delivery['status'] = status;
@@ -1221,22 +1362,56 @@ export class DeliveryWorker {
           nextStatus = 'dead';
         }
       }
+      updateRows.push({ d, attempts, nextStatus, nextRetryAt });
+    }
 
-      const updRes = await this.db.query(
-        `UPDATE deliveries
-         SET status = $1, attempts = $2, next_retry_at = $3, last_status_code = $4,
-             last_response_body = $5, last_error = $6, completed_at = $7,
-             locked_by = NULL, locked_at = NULL, lock_token = NULL
-         WHERE id = $8 AND lock_token IS NOT DISTINCT FROM $9`,
-        [nextStatus, attempts, nextRetryAt, statusCode, cappedBody, errorMsg, completedAt, d.id, d.lock_token ?? null],
-      );
-      if ((updRes.rowCount ?? 0) === 0) {
-        console.warn(`[hookrelay-worker:${this.workerId}] Ignored stale batch completion for delivery ${d.id}`);
+    // Single round-trip batched completion update via unnest()
+    const updRes = await this.db.query<{ id: string }>(
+      `UPDATE deliveries d
+       SET status = t.status,
+           attempts = t.attempts,
+           next_retry_at = t.next_retry_at,
+           last_status_code = $1,
+           last_response_body = $2,
+           last_error = $3,
+           completed_at = $4,
+           locked_by = NULL,
+           locked_at = NULL,
+           lock_token = NULL
+       FROM unnest(
+         $5::text[],
+         $6::text[],
+         $7::text[],
+         $8::int[],
+         $9::timestamptz[]
+       ) AS t(id, lock_token, status, attempts, next_retry_at)
+       WHERE d.id = t.id AND d.lock_token IS NOT DISTINCT FROM t.lock_token
+       RETURNING d.id`,
+      [
+        statusCode,
+        cappedBody,
+        errorMsg,
+        completedAt,
+        updateRows.map((r) => r.d.id),
+        updateRows.map((r) => r.d.lock_token ?? null),
+        updateRows.map((r) => r.nextStatus),
+        updateRows.map((r) => r.attempts),
+        updateRows.map((r) => r.nextRetryAt),
+      ],
+    );
+    const completedIds = new Set(updRes.rows.map((r) => r.id));
+
+    const attemptRecords: DeliveryAttemptRecord[] = [];
+    const updatedRows: typeof updateRows = [];
+    for (const row of updateRows) {
+      if (!completedIds.has(row.d.id)) {
+        console.warn(`[hookrelay-worker:${this.workerId}] Ignored stale batch completion for delivery ${row.d.id}`);
         continue;
       }
-      await recordDeliveryAttempt(this.db, {
-        deliveryId: d.id,
-        attempt: attempts,
+      updatedRows.push(row);
+      attemptRecords.push({
+        deliveryId: row.d.id,
+        attempt: row.attempts,
         status: status === 'success' ? 'success' : 'failed',
         requestMethod: httpMethod,
         requestUrl: targetUrl,
@@ -1249,8 +1424,20 @@ export class DeliveryWorker {
         durationMs,
         attemptedAt: completedAt,
       });
+    }
+
+    await recordDeliveryAttemptsBatch(
+      this.db,
+      attemptRecords,
+      resolveAttemptBodyStoragePolicy(this.getEffectiveSettingsSync()),
+    );
+
+    if (updatedRows.length > 0) {
+      await this.db.query("SELECT pg_notify('hookrelay_delivery_update', $1)", [updatedRows[0].d.id]).catch(() => {});
+    }
+    for (const { d, attempts, nextStatus, nextRetryAt } of updatedRows) {
       metrics.recordDelivery(nextStatus, durationMs);
-      const payload = {
+      deliveryEvents.emit('delivery:update', {
         id: d.id,
         event_id: d.event_id,
         endpoint_id: d.endpoint_id,
@@ -1261,9 +1448,7 @@ export class DeliveryWorker {
         last_status_code: statusCode,
         last_error: errorMsg,
         completed_at: completedAt,
-      };
-      deliveryEvents.emit('delivery:update', payload);
-      await this.db.query("SELECT pg_notify('hookrelay_delivery_update', $1)", [d.id]).catch(() => {});
+      });
       await this.publishKafkaReply(d, {
         status: nextStatus,
         attempt: attempts,
@@ -1407,6 +1592,8 @@ export class DeliveryWorker {
           eventType: d.event_type ?? null,
           sourceName: d.source_name ?? '',
           context: { ...deliveryCtx, headers: outgoingHeaders, payload: undefined },
+          organizationId: d.organization_id ?? undefined,
+          transformMode: d.organization_transform_mode ?? null,
         });
         const excludedByRouter =
           stage.label === 'router' && deliveryExcludedByDecisions(d, transformed.decisions);
@@ -1578,21 +1765,25 @@ export class DeliveryWorker {
       return;
     }
     const durationMs = performance.now() - deliveryStart;
-    await recordDeliveryAttempt(this.db, {
-      deliveryId: d.id,
-      attempt: attempts,
-      status: statusCode !== null && statusCode >= 200 && statusCode < 300 ? 'success' : 'failed',
-      requestMethod: httpMethod,
-      requestUrl: targetUrl,
-      requestHeaders,
-      requestBody: outgoingBody,
-      responseStatus: statusCode,
-      responseHeaders,
-      responseBody,
-      error: errorMsg,
-      durationMs,
-      attemptedAt: completedAt,
-    });
+    await recordDeliveryAttempt(
+      this.db,
+      {
+        deliveryId: d.id,
+        attempt: attempts,
+        status: statusCode !== null && statusCode >= 200 && statusCode < 300 ? 'success' : 'failed',
+        requestMethod: httpMethod,
+        requestUrl: targetUrl,
+        requestHeaders,
+        requestBody: outgoingBody,
+        responseStatus: statusCode,
+        responseHeaders,
+        responseBody,
+        error: errorMsg,
+        durationMs,
+        attemptedAt: completedAt,
+      },
+      resolveAttemptBodyStoragePolicy(this.getEffectiveSettingsSync()),
+    );
     metrics.recordDelivery(status, durationMs);
 
     deliveryEvents.emit('delivery:update', {

@@ -31,7 +31,7 @@ services:
       RABBITMQ_INGEST_QUEUE: ${RABBITMQ_INGEST_QUEUE:-hookrelay.inbound}
       RABBITMQ_INGEST_KEY: ${RABBITMQ_INGEST_KEY:-inbound}
       RABBITMQ_EGRESS_KEY: ${RABBITMQ_EGRESS_KEY:-deliveries}
-      HOOKRELAY_INGEST_URL: ${HOOKRELAY_INGEST_URL:-http://ingest:9092/webhook/rabbit-orders}
+      HOOKRELAY_INGEST_URL: ${HOOKRELAY_INGEST_URL:-http://ingest:9092/webhook/default/default/rabbit-orders}
     volumes:
       - ./examples/brokers/rabbitmq:/streams:ro
     ports:

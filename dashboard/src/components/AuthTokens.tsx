@@ -32,6 +32,8 @@ interface AuthTokenItem {
 
 interface AuthTokensProps {
   sources: any[];
+  organizationDomainId?: string | null;
+  activeWorkspaceSlug?: string;
   onChanged?: () => void;
 }
 
@@ -54,7 +56,12 @@ function toLocalInput(iso: string | null): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-export function AuthTokens({ sources, onChanged }: AuthTokensProps) {
+export function AuthTokens({
+  sources,
+  organizationDomainId,
+  activeWorkspaceSlug = 'default',
+  onChanged,
+}: AuthTokensProps) {
   const [tokens, setTokens] = useState<AuthTokenItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -235,7 +242,7 @@ export function AuthTokens({ sources, onChanged }: AuthTokensProps) {
     }
   };
 
-  const sampleUrl = `${(import.meta as any).env.DEV ? 'http://localhost:9090' : window.location.origin}/webhook/${revealed?.sampleSource ?? 'my-source'}`;
+  const sampleUrl = `${(import.meta as any).env.DEV ? 'http://localhost:9090' : window.location.origin}/webhook/${organizationDomainId || 'default'}/${activeWorkspaceSlug || 'default'}/${revealed?.sampleSource ?? 'my-source'}`;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }} className="animate-fade-in">

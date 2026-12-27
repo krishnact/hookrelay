@@ -29,12 +29,13 @@ describe('Workspaces / Projects', () => {
     expect(WORKSPACE_SLUG_REGEX.test('has space')).toBe(false);
   });
 
-  it('keeps both /webhook/:source and /webhook/:workspace/:source public', () => {
-    expect(isPublicRoute('POST', '/webhook/:source')).toBe(true);
-    expect(isPublicRoute('POST', '/webhook/:workspace/:source')).toBe(true);
-    expect(isPublicRoute('GET', '/webhook/:source')).toBe(true);
-    expect(isPublicRoute('GET', '/webhook/:workspace/:source')).toBe(true);
-    expect(isPublicRoute('DELETE', '/webhook/:workspace/:source')).toBe(false);
+  it('keeps only the uniform 3-segment /webhook/:organization/:workspace/:source route public', () => {
+    expect(isPublicRoute('POST', '/webhook/:organization/:workspace/:source')).toBe(true);
+    expect(isPublicRoute('GET', '/webhook/:organization/:workspace/:source')).toBe(true);
+    expect(isPublicRoute('DELETE', '/webhook/:organization/:workspace/:source')).toBe(false);
+    expect(isPublicRoute('POST', '/webhook/:source')).toBe(false);
+    expect(isPublicRoute('POST', '/webhook/:workspace/:source')).toBe(false);
+    expect(isPublicRoute('POST', '/webhook/pool/:source')).toBe(false);
   });
 
   it('enforces optional operator workspace assignments while keeping admins unrestricted', () => {

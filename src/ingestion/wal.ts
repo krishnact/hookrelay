@@ -17,16 +17,16 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { nanoid } from 'nanoid';
-import { getPool, withTransaction } from '../db/connection.js';
-import { getProvider } from '../providers/registry.js';
-import { parseBodyEventType } from './parser.js';
-import { loadSourceRoutes } from '../routing.js';
-import { dispatchEventDeliveries } from '../delivery/router-dispatch.js';
+import {
+  DEFAULT_DRAIN_BATCH_MAX_BYTES,
+  DEFAULT_DRAIN_BATCH_SIZE,
+  drainEnvelopeBatchToPostgres,
+  parseClampedEnvInt,
+  type BatchDrainHandler,
+  type DrainOutcome,
+} from './batch-drain.js';
 import type { SpoolEnvelope } from './spool.js';
-import type { Source } from '../types/index.js';
 import type { EndpointRateLimiter } from '../delivery/rate-limiter.js';
-import { deliveryEvents } from '../delivery/worker.js';
-import { broadcastSSE, notifyDashboardEventNew } from '../api/sse.js';
 import { metrics } from '../metrics.js';
 
 /**
@@ -75,6 +75,12 @@ export interface WalOptions {
   freeSpaceCriticalBytes?: number;
   /** Hysteresis margin in bytes required above threshold before clearing warning/critical state. Default: 10% of critical (min 1 byte). */
   freeSpaceHysteresisBytes?: number;
+  /** Optional injectable batch drain handler (used for micro-batching). */
+  batchHandler?: BatchDrainHandler;
+  /** Max records coalesced into one drain transaction. Default: env WAL_DRAIN_BATCH_SIZE or 100. */
+  drainBatchSize?: number;
+  /** Max buffered frame bytes per drain batch. Default: 16 MB. */
+  drainBatchMaxBytes?: number;
   /** Optional injectable hooks for testing ENOSPC, short writes, and fsync failures. */
   getAvailableBytes?: () => number | null;
   writeSyncFn?: typeof writeSync;
@@ -220,6 +226,9 @@ export class SegmentedWal {
   private oldestPendingAtMs: number | null = null;
 
   private handler: WalDrainHandler;
+  private batchHandler: BatchDrainHandler | null;
+  private readonly drainBatchSize: number;
+  private readonly drainBatchMaxBytes: number;
   private rateLimiter: EndpointRateLimiter | null = null;
 
   constructor(walDir?: string, customHandler?: WalDrainHandler, options: WalOptions = {}) {
@@ -241,8 +250,24 @@ export class SegmentedWal {
     this.writeSyncFn = options.writeSyncFn ?? writeSync;
     this.fsyncSyncFn = options.fsyncSyncFn ?? fsyncSync;
 
+    this.drainBatchSize =
+      options.drainBatchSize ?? parseClampedEnvInt('WAL_DRAIN_BATCH_SIZE', DEFAULT_DRAIN_BATCH_SIZE, 1, 500);
+    this.drainBatchMaxBytes = options.drainBatchMaxBytes ?? DEFAULT_DRAIN_BATCH_MAX_BYTES;
     mkdirSync(this.walDir, { recursive: true });
-    this.handler = customHandler ?? ((env) => this.defaultDrainToPostgres(env));
+    if (options.batchHandler) {
+      this.batchHandler = options.batchHandler;
+      this.handler = async (env) => (await options.batchHandler!([env]))[0] ?? 'accepted';
+    } else if (customHandler) {
+      this.batchHandler = null;
+      this.handler = customHandler;
+    } else {
+      this.batchHandler = (envelopes) =>
+        drainEnvelopeBatchToPostgres(envelopes, {
+          logPrefix: 'hookrelay-wal',
+          rateLimiter: this.rateLimiter,
+        });
+      this.handler = (env) => this.defaultDrainToPostgres(env);
+    }
 
     this.initFromDisk();
   }
@@ -514,7 +539,8 @@ export class SegmentedWal {
     const eventId = input.eventId || nanoid();
     const receivedAt = new Date().toISOString();
     const sha256 = createHash('sha256').update(input.rawBody).digest('hex');
-    const workspaceSlug = (input.workspaceSlug || 'default').trim().toLowerCase();
+    const rawWs = (input.workspaceSlug || 'default').trim();
+    const workspaceSlug = /^ws_/i.test(rawWs) ? rawWs : rawWs.toLowerCase();
 
     const envelope: SpoolEnvelope = {
       version: 1,
@@ -792,36 +818,91 @@ export class SegmentedWal {
         const fd = openSync(filePath, 'r');
         const header = Buffer.allocUnsafe(WAL_FRAME_HEADER_BYTES);
         try {
-          while (!this.stopRequested && processed < maxRecords) {
+          let batch: Array<{ envelope: SpoolEnvelope; frameBuf: Buffer; endPos: number }> = [];
+          let batchBytes = 0;
+
+          const flushBatch = async (): Promise<boolean> => {
+            if (batch.length === 0) return true;
+            const currentBatch = batch;
+            batch = [];
+            batchBytes = 0;
+            try {
+              const outcomes: DrainOutcome[] = this.batchHandler
+                ? await this.batchHandler(currentBatch.map((item) => item.envelope))
+                : await (async () => {
+                    const out: DrainOutcome[] = [];
+                    for (const item of currentBatch) {
+                      out.push(await this.handler(item.envelope));
+                    }
+                    return out;
+                  })();
+
+              for (let i = 0; i < currentBatch.length; i++) {
+                const outcome = outcomes[i] ?? 'accepted';
+                if (outcome === 'rejected') {
+                  this.appendSideLog(currentBatch[i].frameBuf);
+                  rejected++;
+                  this.rejectedTotal++;
+                } else {
+                  drained++;
+                  this.drainedTotal++;
+                }
+              }
+              const lastEndPos = currentBatch[currentBatch.length - 1].endPos;
+              pos = lastEndPos;
+              this.persistCheckpoint({ segment: seg, offset: lastEndPos });
+              this.consecutiveFailures = 0;
+              this.lastDrainError = null;
+              this.lastDrainAt = new Date().toISOString();
+              processed += currentBatch.length;
+              return true;
+            } catch (dbErr) {
+              this.consecutiveFailures++;
+              this.lastDrainError = (dbErr as Error).message;
+              this.scheduleRetry();
+              return false;
+            }
+          };
+
+          let scanPos = pos;
+          while (!this.stopRequested && processed + batch.length < maxRecords) {
             // Always refresh live segment size so appends committed during an await are never skipped
             liveSize = this.getLiveSegmentSize(seg, filePath);
-            if (pos >= liveSize) break;
-            if (liveSize - pos < WAL_FRAME_HEADER_BYTES) break;
-            readFullySync(fd, header, pos);
+            if (scanPos >= liveSize) break;
+            if (liveSize - scanPos < WAL_FRAME_HEADER_BYTES) break;
+            readFullySync(fd, header, scanPos);
             const payloadLen = header.readUInt32BE(0);
             if (payloadLen === 0 || payloadLen > WAL_MAX_RECORD_BYTES) {
-              const detail = `Corrupted WAL frame length ${payloadLen} in ${formatSegmentFilename(seg)}@${pos}; halting drain.`;
-              this.corruptionEvents.push({ segment: seg, offset: pos, reason: 'invalid_frame_length', detail });
+              if (batch.length > 0) {
+                const ok = await flushBatch();
+                if (!ok) return { drained, rejected, pending_bytes: this.computePendingBytes() };
+              }
+              const detail = `Corrupted WAL frame length ${payloadLen} in ${formatSegmentFilename(seg)}@${scanPos}; halting drain.`;
+              this.corruptionEvents.push({ segment: seg, offset: scanPos, reason: 'invalid_frame_length', detail });
               this.recoveryHalted = true;
               this.lastDrainError = detail;
               return { drained, rejected, pending_bytes: this.computePendingBytes() };
             }
             const frameLen = WAL_FRAME_HEADER_BYTES + payloadLen;
-            if (pos + frameLen > liveSize) break;
+            if (scanPos + frameLen > liveSize) break;
 
             const frameBuf = Buffer.allocUnsafe(frameLen);
-            readFullySync(fd, frameBuf, pos);
+            readFullySync(fd, frameBuf, scanPos);
 
             let envelope: SpoolEnvelope;
             try {
               const payload = verifyWalFrame(frameBuf);
               envelope = JSON.parse(payload.toString('utf8')) as SpoolEnvelope;
             } catch (corruptErr) {
-              const nextPos = pos + frameLen;
+              if (batch.length > 0) {
+                const ok = await flushBatch();
+                if (!ok) return { drained, rejected, pending_bytes: this.computePendingBytes() };
+              }
+              const nextPos = scanPos + frameLen;
               const framingTrustworthy = nextPos < liveSize && this.hasValidFrameAt(fd, nextPos, liveSize);
               if (!framingTrustworthy) {
-                const detail = `Ambiguous corrupted WAL frame in ${formatSegmentFilename(seg)}@${pos}: ${(corruptErr as Error).message}; halting drain.`;
-                this.corruptionEvents.push({ segment: seg, offset: pos, reason: 'tail_checksum_mismatch', detail });
+                const detail = `Ambiguous corrupted WAL frame in ${formatSegmentFilename(seg)}@${scanPos}: ${(corruptErr as Error).message}; halting drain.`;
+                this.corruptionEvents.push({ segment: seg, offset: scanPos, reason: 'tail_checksum_mismatch', detail });
                 this.recoveryHalted = true;
                 this.lastDrainError = detail;
                 return { drained, rejected, pending_bytes: this.computePendingBytes() };
@@ -829,35 +910,37 @@ export class SegmentedWal {
               this.appendSideLog(frameBuf);
               rejected++;
               this.rejectedTotal++;
-              this.lastDrainError = `Quarantined corrupted WAL frame in ${formatSegmentFilename(seg)}@${pos}: ${(corruptErr as Error).message}`;
-              pos += frameLen;
+              this.lastDrainError = `Quarantined corrupted WAL frame in ${formatSegmentFilename(seg)}@${scanPos}: ${(corruptErr as Error).message}`;
+              scanPos += frameLen;
+              pos = scanPos;
               this.persistCheckpoint({ segment: seg, offset: pos });
               processed++;
               continue;
             }
 
-            try {
-              const outcome = await this.handler(envelope);
-              if (outcome === 'rejected') {
-                this.appendSideLog(frameBuf);
-                rejected++;
-                this.rejectedTotal++;
-              } else {
-                drained++;
-                this.drainedTotal++;
-              }
-              pos += frameLen;
-              this.persistCheckpoint({ segment: seg, offset: pos });
-              this.consecutiveFailures = 0;
-              this.lastDrainError = null;
-              this.lastDrainAt = new Date().toISOString();
-              processed++;
-            } catch (dbErr) {
-              this.consecutiveFailures++;
-              this.lastDrainError = (dbErr as Error).message;
-              this.scheduleRetry();
-              return { drained, rejected, pending_bytes: this.computePendingBytes() };
+            scanPos += frameLen;
+            if (!this.batchHandler) {
+              batch.push({ envelope, frameBuf, endPos: scanPos });
+              const ok = await flushBatch();
+              if (!ok) return { drained, rejected, pending_bytes: this.computePendingBytes() };
+              continue;
             }
+
+            batch.push({ envelope, frameBuf, endPos: scanPos });
+            batchBytes += frameLen;
+            if (
+              batch.length >= this.drainBatchSize ||
+              batchBytes >= this.drainBatchMaxBytes ||
+              processed + batch.length >= maxRecords
+            ) {
+              const ok = await flushBatch();
+              if (!ok) return { drained, rejected, pending_bytes: this.computePendingBytes() };
+            }
+          }
+
+          if (batch.length > 0) {
+            const ok = await flushBatch();
+            if (!ok) return { drained, rejected, pending_bytes: this.computePendingBytes() };
           }
         } finally {
           closeSync(fd);
@@ -935,127 +1018,12 @@ export class SegmentedWal {
     return total;
   }
 
-  private async defaultDrainToPostgres(envelope: SpoolEnvelope): Promise<'accepted' | 'rejected'> {
-    const db = getPool();
-    const rawBody = Buffer.from(envelope.body_base64, 'base64');
-    const workspaceSlug = (envelope.workspace_slug || 'default').trim().toLowerCase();
-
-    const wsRes = await db.query<{ id: string; slug: string }>(
-      'SELECT id, slug FROM workspaces WHERE slug = $1 OR id = $1 LIMIT 1',
-      [workspaceSlug],
-    );
-    const workspace = wsRes.rows[0];
-    if (!workspace) return 'rejected';
-
-    const sourceRes = await db.query<Source>(
-      'SELECT * FROM sources WHERE workspace_id = $1 AND name = $2 AND active = 1',
-      [workspace.id, envelope.source_name],
-    );
-    const source = sourceRes.rows[0];
-    if (!source) return 'rejected';
-    if (envelope.headers['x-hookrelay-http-method'] === 'GET' && Number(source.allow_get) !== 1) {
-      return 'rejected';
-    }
-
-    if (source.rate_limit_count && source.rate_limit_window_sec && this.rateLimiter) {
-      const rl = await this.rateLimiter.consume(
-        `source:${source.id}`,
-        source.rate_limit_count,
-        source.rate_limit_window_sec,
-      );
-      if (!rl.allowed) {
-        metrics.recordEventRateLimited(envelope.source_name);
-        return 'rejected';
-      }
-    }
-
-    const { parsed: parsedBody } = parseBodyEventType(rawBody);
-
-    let signatureValid: boolean | null = null;
-    if (source.signing_secret) {
-      const provider = getProvider(source.provider);
-      signatureValid = provider.verify(source.signing_secret, envelope.headers, rawBody);
-      if (!signatureValid) {
-        metrics.recordEventInvalidSignature(envelope.source_name);
-        return 'rejected';
-      }
-    }
-
-    let eventType: string | null = null;
-    try {
-      const provider = getProvider(source.provider);
-      eventType = provider.extractEventType(envelope.headers, parsedBody ?? rawBody.toString('utf8'));
-    } catch {
-      // Optional
-    }
-
-    const contentType = envelope.headers['content-type'] ?? null;
-    let deliveryCount = 0;
-
-    const inserted = await withTransaction(async (client) => {
-      const evInsert = await client.query(
-        `INSERT INTO events (id, workspace_id, source_id, event_type, headers, body, query, content_type, signature_valid, auth_token_valid, received_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz)
-         ON CONFLICT (id) DO NOTHING
-         RETURNING id`,
-        [
-          envelope.event_id,
-          workspace.id,
-          source.id,
-          eventType,
-          JSON.stringify(envelope.headers),
-          rawBody.toString('utf8'),
-          envelope.query ?? '',
-          contentType,
-          signatureValid === null ? null : signatureValid ? 1 : 0,
-          envelope.auth_token_valid ? 1 : 0,
-          envelope.received_at,
-        ],
-      );
-
-      if ((evInsert.rowCount ?? 0) === 0) return false;
-
-      const routes = await loadSourceRoutes(client, workspace.id, source.id);
-      const deliveryIds = await dispatchEventDeliveries(client, {
-        eventId: envelope.event_id,
-        routes,
-        receivedAt: envelope.received_at,
-        workspace: { id: workspace.id, slug: workspace.slug },
-        source: { id: source.id, name: source.name, provider: source.provider },
-        eventType,
-        headers: envelope.headers,
-        body: rawBody.toString('utf8'),
-        query: envelope.query ?? '',
-        signatureValid,
-        authTokenValid: envelope.auth_token_valid,
-        contentType,
-      });
-      deliveryCount = deliveryIds.length;
-
-      if (deliveryCount > 0) {
-        await client.query("SELECT pg_notify('hookrelay_queue_wake', $1)", [envelope.event_id]);
-      }
-      return true;
+  private async defaultDrainToPostgres(envelope: SpoolEnvelope): Promise<DrainOutcome> {
+    const [outcome] = await drainEnvelopeBatchToPostgres([envelope], {
+      logPrefix: 'hookrelay-wal',
+      rateLimiter: this.rateLimiter,
     });
-
-    if (inserted) {
-      metrics.recordEventReceived(envelope.source_name);
-      if (deliveryCount > 0) deliveryEvents.emit('queue:wake');
-      broadcastSSE('event:new', {
-        id: envelope.event_id,
-        workspace_id: workspace.id,
-        workspace_slug: workspace.slug,
-        source_id: source.id,
-        source_name: source.name,
-        source_provider: source.provider,
-        event_type: eventType,
-        delivery_count: deliveryCount,
-        received_at: envelope.received_at,
-      });
-      await notifyDashboardEventNew(getPool(), workspace.slug);
-    }
-
-    return 'accepted';
+    return outcome ?? 'accepted';
   }
 
   getStatus(): WalStatus {

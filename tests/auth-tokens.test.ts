@@ -19,14 +19,14 @@ describe('source auth tokens (many-to-many with sources)', () => {
 
   const mockRows = [
     // Shared token linked to both orders and payments
-    { source_name: 'orders', token_id: 'tok_shared', token_name: 'internal-backend', token_hash: shared.hash, active: 1, expires_at: null },
-    { source_name: 'payments', token_id: 'tok_shared', token_name: 'internal-backend', token_hash: shared.hash, active: 1, expires_at: null },
+    { workspace_id: 'ws_default', organization_id: 'org_default', workspace_slug: 'default', source_name: 'orders', token_id: 'tok_shared', token_name: 'internal-backend', token_hash: shared.hash, active: 1, expires_at: null },
+    { workspace_id: 'ws_default', organization_id: 'org_default', workspace_slug: 'default', source_name: 'payments', token_id: 'tok_shared', token_name: 'internal-backend', token_hash: shared.hash, active: 1, expires_at: null },
     // Second token linked only to orders (multiple tokens per source!)
-    { source_name: 'orders', token_id: 'tok_orders', token_name: 'mobile-app', token_hash: ordersOnly.hash, active: 1, expires_at: null },
+    { workspace_id: 'ws_default', organization_id: 'org_default', workspace_slug: 'default', source_name: 'orders', token_id: 'tok_orders', token_name: 'mobile-app', token_hash: ordersOnly.hash, active: 1, expires_at: null },
     // Revoked token linked to billing
-    { source_name: 'billing', token_id: 'tok_revoked', token_name: 'old-key', token_hash: revoked.hash, active: 0, expires_at: null },
+    { workspace_id: 'ws_default', organization_id: 'org_default', workspace_slug: 'default', source_name: 'billing', token_id: 'tok_revoked', token_name: 'old-key', token_hash: revoked.hash, active: 0, expires_at: null },
     // Expired token linked to billing
-    { source_name: 'billing', token_id: 'tok_expired', token_name: 'expired-key', token_hash: expired.hash, active: 1, expires_at: '2020-01-01T00:00:00.000Z' },
+    { workspace_id: 'ws_default', organization_id: 'org_default', workspace_slug: 'default', source_name: 'billing', token_id: 'tok_expired', token_name: 'expired-key', token_hash: expired.hash, active: 1, expires_at: '2020-01-01T00:00:00.000Z' },
   ];
 
   let dbQuery: ReturnType<typeof vi.fn>;
@@ -37,6 +37,9 @@ describe('source auth tokens (many-to-many with sources)', () => {
     systemState.reset();
     dbQuery = vi.fn().mockImplementation(async (sql: string) => {
       if (sql.includes('FROM source_auth_tokens')) return { rows: mockRows };
+      if (sql.includes('FROM workspaces w') && sql.includes('JOIN organizations o')) {
+        return { rows: [{ id: 'ws_default' }] };
+      }
       return { rows: [], rowCount: 1 };
     });
     mockDb = { query: dbQuery };
@@ -108,7 +111,7 @@ describe('source auth tokens (many-to-many with sources)', () => {
     expect(exp.reason).toContain('expired');
   });
 
-  describe('POST /webhook/:source enforcement', () => {
+  describe('POST /webhook/:organization/:workspace/:source enforcement', () => {
     let app: FastifyInstance;
     let spoolWrite: ReturnType<typeof vi.fn>;
 
@@ -140,7 +143,7 @@ describe('source auth tokens (many-to-many with sources)', () => {
     it('rejects unauthorized requests with 401 before touching disk spool and accepts valid tokens with 202', async () => {
       const denied = await app.inject({
         method: 'POST',
-        url: '/webhook/orders',
+        url: '/webhook/default/default/orders',
         payload: { id: 1 },
       });
       expect(denied.statusCode).toBe(401);
@@ -149,7 +152,7 @@ describe('source auth tokens (many-to-many with sources)', () => {
 
       const allowed = await app.inject({
         method: 'POST',
-        url: '/webhook/orders',
+        url: '/webhook/default/default/orders',
         headers: { authorization: `Bearer ${ordersOnly.plaintext}` },
         payload: { id: 1 },
       });

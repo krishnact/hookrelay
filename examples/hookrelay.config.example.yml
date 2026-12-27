@@ -4,7 +4,7 @@
 #   1. cp examples/hookrelay.config.example.yml hookrelay.config.yml
 #   2. Terminal 1: node examples/receiver.mjs
 #   3. Terminal 2: hookrelay start
-#   4. Send test webhooks via Dashboard -> Playground (or curl to /webhook/example-orders & /webhook/example-payments)
+#   4. Send test webhooks via Dashboard -> Playground (or curl to /webhook/default/default/example-orders & /webhook/default/default/example-payments)
 #
 # Routing model: sources receive events, routers map sources to endpoints, endpoints deliver.
 # Import or seed every artifact in this file together.
@@ -73,7 +73,7 @@ endpoints:
     events: ["order.*"]
     headers:
       X-Example-Route: orders
-    # kafka_reply_topic: orders.replies   # requires Settings → Kafka reply or HOOKRELAY_KAFKA_BROKERS
+    # kafka_reply_topic: orders.replies   # requires Platform Settings → Kafka Reply or HOOKRELAY_KAFKA_BROKERS
     transform: |
       if (matchField('status', 'cancelled')) {
         return { payload, decisions: { drop: true, reason: 'Cancelled order skipped' } };

@@ -101,12 +101,16 @@ export class SourceTokenCache {
   async refresh(): Promise<void> {
     try {
       const res = await this.db.query<{
+        workspace_id?: string | null;
+        organization_id?: string | null;
         workspace_slug?: string | null;
         source_name: string;
         token_hash: string | null;
         expires_at: Date | string | null;
       }>(
-        `SELECT COALESCE(w.slug, 'default') AS workspace_slug,
+        `SELECT s.workspace_id,
+                COALESCE(w.organization_id, s.organization_id, 'org_default') AS organization_id,
+                COALESCE(w.slug, 'default') AS workspace_slug,
                 s.name AS source_name,
                 t.token_hash,
                 t.expires_at
@@ -118,9 +122,7 @@ export class SourceTokenCache {
 
       const nextSources: Record<string, CachedTokenEntry[]> = {};
       const known = new Set<string>();
-      for (const row of res.rows) {
-        const wsSlug = (row.workspace_slug || 'default').trim().toLowerCase();
-        const key = `${wsSlug}/${row.source_name}`;
+      const recordKey = (key: string, row: (typeof res.rows)[number]) => {
         known.add(key);
         if (!nextSources[key]) nextSources[key] = [];
         if (row.token_hash) {
@@ -129,6 +131,15 @@ export class SourceTokenCache {
             expires_at:
               row.expires_at instanceof Date ? row.expires_at.toISOString() : row.expires_at ?? null,
           });
+        }
+      };
+      for (const row of res.rows) {
+        if (row.workspace_id) {
+          recordKey(`${row.workspace_id.trim().toLowerCase()}/${row.source_name}`, row);
+        }
+        if (!row.organization_id || row.organization_id === 'org_default') {
+          const wsSlug = (row.workspace_slug || 'default').trim().toLowerCase();
+          recordKey(`${wsSlug}/${row.source_name}`, row);
         }
       }
 

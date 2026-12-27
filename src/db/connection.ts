@@ -9,6 +9,7 @@ import { attachEndpointToDefaultRouter, attachSourceToDefaultRouter, ensureDefau
 import { parseTransformFailurePolicy } from '../delivery/transform-failure.js';
 import { parseKafkaReplyTopic } from '../delivery/kafka-reply.js';
 import { closeCronPool, initCronRole } from './cron-role.js';
+import { seedSampleOrganizations } from './seed-sample.js';
 
 let pool: Pool | null = null;
 let lastConnectionUrl: string | null = null;
@@ -101,61 +102,34 @@ export async function initDatabase(config?: HookRelayConfig): Promise<Pool> {
 }
 
 /**
- * Create the PostgreSQL schema on an empty database.
+ * Create the PostgreSQL schema on a fresh database and seed system organizations idempotently.
  */
 async function applySchema(pgPool: Pool): Promise<void> {
   await pgPool.query(SCHEMA_SQL);
-  await pgPool.query(`ALTER TABLE events ADD COLUMN IF NOT EXISTS query TEXT NOT NULL DEFAULT ''`);
-  await pgPool.query(`ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS router_transformed_query TEXT`);
-  await pgPool.query(`ALTER TABLE endpoints ADD COLUMN IF NOT EXISTS kafka_reply_topic TEXT`);
-  await pgPool.query(`ALTER TABLE endpoints ADD COLUMN IF NOT EXISTS dynamic SMALLINT NOT NULL DEFAULT 0`);
-  await pgPool.query(`ALTER TABLE endpoints ADD COLUMN IF NOT EXISTS event_type TEXT`);
-  await pgPool.query(`ALTER TABLE endpoints ADD COLUMN IF NOT EXISTS domain_id TEXT`);
-  await pgPool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS domain_id TEXT`);
-  await pgPool.query(
-    `UPDATE users
-     SET domain_id = 'dom_' || substr(md5(id || random()::text || clock_timestamp()::text), 1, 24)
-     WHERE domain_id IS NULL OR btrim(domain_id) = ''`,
-  );
-  await pgPool.query(`ALTER TABLE users ALTER COLUMN domain_id SET NOT NULL`);
+
+  // Seed system organizations: dedicated site-admin org and default standard org.
   await pgPool.query(`
-    DO $$
-    BEGIN
-      IF NOT EXISTS (
-        SELECT 1
-        FROM pg_constraint c
-        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
-        WHERE c.conrelid = 'users'::regclass
-          AND c.contype = 'u'
-          AND array_length(c.conkey, 1) = 1
-          AND a.attname = 'domain_id'
-      ) THEN
-        ALTER TABLE users ADD CONSTRAINT users_domain_id_key UNIQUE (domain_id);
-      END IF;
-    END
-    $$;
+    INSERT INTO organizations (id, slug, name, domain_id, is_site_admin, status)
+    VALUES
+      ('org_site_admin', 'site-admin', 'Site Admin', 'pool', 1, 'active'),
+      ('org_default', 'default', 'Default Organization', 'default', 0, 'active')
+    ON CONFLICT (id) DO NOTHING
   `);
-  await pgPool.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_domain_id_ci ON users(LOWER(domain_id))`);
-  await pgPool.query(`
-    DO $$
-    BEGIN
-      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'endpoints_domain_id_fkey') THEN
-        ALTER TABLE endpoints
-          ADD CONSTRAINT endpoints_domain_id_fkey
-          FOREIGN KEY (domain_id) REFERENCES users(domain_id)
-          ON UPDATE CASCADE ON DELETE SET NULL;
-      END IF;
-    END
-    $$;
-  `);
-  await pgPool.query(`ALTER TABLE events ADD COLUMN IF NOT EXISTS auth_token_valid SMALLINT NOT NULL DEFAULT 0`);
-  await pgPool.query(`ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS endpoint_url_override TEXT`);
+
+  // Ensure default workspaces and routers exist for both system organizations.
   await pgPool.query(
-    `INSERT INTO workspaces (id, slug, name, description, is_default)
-     VALUES ('ws_default', 'default', 'Default', 'Default workspace for unqualified webhooks.', 1)
+    `INSERT INTO workspaces (id, organization_id, slug, name, description, is_default)
+     VALUES
+       ('ws_default', 'org_default', 'default', 'Default', 'Default workspace for org_default.', 1),
+       ('ws_site_admin', 'org_site_admin', 'default', 'Pool & System', 'Default workspace for site admin & common pool sources.', 1)
      ON CONFLICT (id) DO NOTHING`,
   );
-  await ensureDefaultRouter(pgPool, 'ws_default');
+  await ensureDefaultRouter(pgPool, 'ws_default', 'org_default');
+  await ensureDefaultRouter(pgPool, 'ws_site_admin', 'org_site_admin');
+
+  if (['true', '1', 'yes'].includes((process.env.HOOKRELAY_SEED_SAMPLE_ORGS ?? '').trim().toLowerCase())) {
+    await seedSampleOrganizations(pgPool);
+  }
 }
 
 /**
@@ -176,14 +150,7 @@ async function seedEndpoint(
   config: HookRelayConfig,
   endpoint: EndpointConfig,
 ): Promise<void> {
-  const domainId = endpoint.domain_id?.trim().toLowerCase() || null;
   const eventType = endpoint.event_type?.trim() || null;
-  if (domainId) {
-    const profile = await client.query('SELECT 1 FROM users WHERE domain_id = $1', [domainId]);
-    if (!profile.rows[0]) {
-      throw new Error(`Endpoint ${endpoint.url}: domain_id "${domainId}" does not match a user profile.`);
-    }
-  }
   const existing = await client.query<{ id: string }>(
     'SELECT id FROM endpoints WHERE workspace_id = $1 AND url = $2',
     ['ws_default', endpoint.url],
@@ -198,10 +165,6 @@ async function seedEndpoint(
     if (endpoint.event_type !== undefined) {
       updates.push(`event_type = $${values.length + 1}`);
       values.push(eventType);
-    }
-    if (endpoint.domain_id !== undefined) {
-      updates.push(`domain_id = $${values.length + 1}`);
-      values.push(domainId);
     }
     if (updates.length > 0) {
       values.push(existing.rows[0].id);
@@ -233,11 +196,11 @@ async function seedEndpoint(
   const endpointId = generateId('ep_');
   await client.query(
     `INSERT INTO endpoints (
-       id, workspace_id, url, name, notes, http_method, event_filter, headers, timeout_ms, max_retries,
+       id, organization_id, workspace_id, url, name, notes, http_method, event_filter, headers, timeout_ms, max_retries,
        rate_limit_count, rate_limit_window_sec, max_in_flight, initial_delay_ms,
        drain_policy, batch_size, batch_window_ms, transform_script, transform_failure_policy,
-       connect_timeout_ms, allow_insecure_tls, kafka_reply_topic, dynamic, event_type, domain_id
-     ) VALUES ($1, 'ws_default', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)`,
+       connect_timeout_ms, allow_insecure_tls, kafka_reply_topic, dynamic, event_type
+     ) VALUES ($1, 'org_default', 'ws_default', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
     [
       endpointId,
       endpoint.url,
@@ -262,7 +225,6 @@ async function seedEndpoint(
       kafkaReplyTopic.value,
       endpoint.dynamic ? 1 : 0,
       eventType,
-      domainId,
     ],
   );
   await attachEndpointToDefaultRouter(client, 'ws_default', endpointId);

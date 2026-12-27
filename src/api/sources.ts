@@ -12,6 +12,7 @@ import { requireWorkspace } from '../workspaces.js';
 import { parseArtifactNotes } from '../artifact-meta.js';
 import { attachSourceToDefaultRouter, type Queryable } from '../default-router.js';
 import { invalidateRouteCache } from '../routing.js';
+import { invalidateSourceMetadataCache } from '../cache.js';
 import { toIsoTimestamp } from '../timestamps.js';
 
 const createSourceSchema = z.object({
@@ -52,6 +53,9 @@ const updateSourceSchema = z.object({
 
 interface SourceRow {
   id: string;
+  organization_id: string;
+  organization_slug: string;
+  organization_domain_id: string;
   workspace_id: string;
   workspace_slug: string;
   name: string;
@@ -146,12 +150,18 @@ export async function importPortableSources(
       );
       updated++;
     } else {
+      const wsOrgRes = await db.query<{ organization_id: string }>(
+        'SELECT organization_id FROM workspaces WHERE id = $1 LIMIT 1',
+        [workspaceId],
+      );
+      const orgId = wsOrgRes.rows[0]?.organization_id ?? 'org_default';
       const sourceId = `src_${nanoid(12)}`;
       await db.query(
-        `INSERT INTO sources (id, workspace_id, name, notes, provider, signing_secret, rate_limit_count, rate_limit_window_sec, allow_get, active)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        `INSERT INTO sources (id, organization_id, workspace_id, name, notes, provider, signing_secret, rate_limit_count, rate_limit_window_sec, allow_get, active)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
         [
           sourceId,
+          orgId,
           workspaceId,
           s.name,
           notes.value,
@@ -174,6 +184,9 @@ export async function importPortableSources(
 const SOURCE_SELECT_SQL = `
   SELECT
     s.id,
+    COALESCE(w.organization_id, s.organization_id, 'org_default') AS organization_id,
+    COALESCE(o.slug, 'default') AS organization_slug,
+    COALESCE(o.domain_id, 'default') AS organization_domain_id,
     s.workspace_id,
     COALESCE(w.slug, 'default') AS workspace_slug,
     s.name,
@@ -197,12 +210,20 @@ const SOURCE_SELECT_SQL = `
     (SELECT COUNT(sat.token_id)::text FROM source_auth_tokens sat WHERE sat.source_id = s.id) AS auth_token_count
   FROM sources s
   LEFT JOIN workspaces w ON w.id = s.workspace_id
+  LEFT JOIN organizations o ON o.id = COALESCE(w.organization_id, s.organization_id, 'org_default')
 `;
 
 function serializeSource(row: SourceRow) {
   const wsSlug = row.workspace_slug || 'default';
+  const orgId = row.organization_id || 'org_default';
+  const orgSlug = (row.organization_slug || 'default').toLowerCase();
+  const orgDomainId = (row.organization_domain_id || orgSlug).toLowerCase();
+  const uniformWebhookPath = `/webhook/${orgDomainId}/${wsSlug}/${row.name}`;
   return {
     id: row.id,
+    organization_id: orgId,
+    organization_slug: orgSlug,
+    organization_domain_id: orgDomainId,
     workspace_id: row.workspace_id,
     workspace_slug: wsSlug,
     name: row.name,
@@ -218,8 +239,8 @@ function serializeSource(row: SourceRow) {
     endpoint_count: Number(row.endpoint_count),
     event_count: Number(row.event_count),
     auth_token_count: Number(row.auth_token_count ?? 0),
-    webhook_path: wsSlug === 'default' ? `/webhook/${row.name}` : `/webhook/${wsSlug}/${row.name}`,
-    scoped_webhook_path: `/webhook/${wsSlug}/${row.name}`,
+    webhook_path: uniformWebhookPath,
+    scoped_webhook_path: uniformWebhookPath,
   };
 }
 
@@ -322,10 +343,11 @@ export const sourceRoutes: FastifyPluginAsync = async (fastify) => {
 
     try {
       await db.query(
-        `INSERT INTO sources (id, workspace_id, name, notes, provider, signing_secret, rate_limit_count, rate_limit_window_sec, allow_get, active)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        `INSERT INTO sources (id, organization_id, workspace_id, name, notes, provider, signing_secret, rate_limit_count, rate_limit_window_sec, allow_get, active)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
         [
           id,
+          ws.organization_id,
           ws.id,
           name,
           parsedNotes.value,
@@ -345,6 +367,7 @@ export const sourceRoutes: FastifyPluginAsync = async (fastify) => {
     }
 
     await attachSourceToDefaultRouter(db, ws.id, id);
+    await invalidateSourceMetadataCache(ws.id);
     const created = await db.query<SourceRow>(`${SOURCE_SELECT_SQL} WHERE s.id = $1`, [id]);
     return reply.status(201).send(serializeSource(created.rows[0]));
   });
@@ -422,6 +445,7 @@ export const sourceRoutes: FastifyPluginAsync = async (fastify) => {
       throw err;
     }
 
+    await invalidateSourceMetadataCache(ws.id);
     const updated = await db.query<SourceRow>(`${SOURCE_SELECT_SQL} WHERE s.id = $1`, [id]);
     return serializeSource(updated.rows[0]);
   });
@@ -468,6 +492,7 @@ export const sourceRoutes: FastifyPluginAsync = async (fastify) => {
 
     await db.query('DELETE FROM sources WHERE id = $1', [id]);
     await invalidateRouteCache(ws.id);
+    await invalidateSourceMetadataCache(ws.id);
     return {
       success: true,
       detached_endpoints: Number(epCountRes.rows[0]?.count ?? 0),

@@ -8,6 +8,7 @@ import { normalizeHeaders } from './ingestion/parser.js';
 import { incomingWebhookBody, rawQueryFromRequestUrl } from './delivery/query-params.js';
 import { SegmentedWal } from './ingestion/wal.js';
 import { SourceTokenCache } from './ingestion/token-cache.js';
+import { resolveOrgWorkspaceWebhookTarget } from './ingestion/resolve-target.js';
 import { initRuntimeLimits, getLiveRuntimeLimits } from './runtime-limits.js';
 import { systemState } from './system-state.js';
 import { buildFastifyLogger, DEFAULT_LOGGING } from './logging.js';
@@ -120,7 +121,8 @@ export async function runStandaloneIngest(options: {
         });
     }
 
-    const normalizedWs = (workspaceSlug || 'default').trim().toLowerCase();
+    const rawWs = (workspaceSlug || 'default').trim();
+    const normalizedWs = /^ws_/i.test(rawWs) ? rawWs : rawWs.toLowerCase();
     const headers = normalizeHeaders(
       request.headers as Record<string, string | string[] | undefined>,
     );
@@ -193,24 +195,38 @@ export async function runStandaloneIngest(options: {
     }
   };
 
-  app.post<{ Params: { workspace: string; source: string } }>(
-    '/webhook/:workspace/:source',
-    async (request, reply) => handleWebhook(request, reply, request.params.workspace, request.params.source),
+  app.post<{ Params: { organization: string; workspace: string; source: string } }>(
+    '/webhook/:organization/:workspace/:source',
+    async (request, reply) => {
+      const wsId = await resolveOrgWorkspaceWebhookTarget(
+        db,
+        request.params.organization,
+        request.params.workspace,
+      );
+      if (!wsId) {
+        return reply.status(404).send({
+          error: `Webhook target "${request.params.organization}/${request.params.workspace}" not found.`,
+        });
+      }
+      return handleWebhook(request, reply, wsId, request.params.source);
+    },
   );
 
-  app.get<{ Params: { workspace: string; source: string } }>(
-    '/webhook/:workspace/:source',
-    async (request, reply) => handleWebhook(request, reply, request.params.workspace, request.params.source),
-  );
-
-  app.post<{ Params: { source: string } }>(
-    '/webhook/:source',
-    async (request, reply) => handleWebhook(request, reply, 'default', request.params.source),
-  );
-
-  app.get<{ Params: { source: string } }>(
-    '/webhook/:source',
-    async (request, reply) => handleWebhook(request, reply, 'default', request.params.source),
+  app.get<{ Params: { organization: string; workspace: string; source: string } }>(
+    '/webhook/:organization/:workspace/:source',
+    async (request, reply) => {
+      const wsId = await resolveOrgWorkspaceWebhookTarget(
+        db,
+        request.params.organization,
+        request.params.workspace,
+      );
+      if (!wsId) {
+        return reply.status(404).send({
+          error: `Webhook target "${request.params.organization}/${request.params.workspace}" not found.`,
+        });
+      }
+      return handleWebhook(request, reply, wsId, request.params.source);
+    },
   );
 
   let shuttingDown = false;
@@ -257,7 +273,7 @@ export async function runStandaloneIngest(options: {
   process.on('SIGTERM', () => { void shutdown('SIGTERM'); });
 
   await app.listen({ port, host });
-  console.log(`  🪝 Isolated ingest listening on http://${host}:${port}/webhook/:source`);
+  console.log(`  🪝 Isolated ingest listening on http://${host}:${port}/webhook/:domain_id/:workspace/:source`);
   console.log(`  🩺 Health probes: http://${host}:${port}/healthz · /readyz · /status`);
   console.log('');
 }

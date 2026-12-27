@@ -53,7 +53,7 @@ Each destination can have its own timeout, retry policy, rate limit, batch size,
 The dashboard shows the event log, a per-event timeline, input and transform details, delivery attempts, analytics, and diagnostics. Live updates can be paused while you inspect a problem.
 
 ### Access and safety
-Sources can require provider signatures and named tokens. The dashboard supports local users, roles, and SSO. Critical sources, routers, and endpoints can be locked to prevent accidental edits.
+HookRelay is **multi-organization**: each organization owns a unique 4-letter lowercase `domain_id` (with `pool` reserved for shared common pool sources) and house-cleaning workspaces inside it. Sources use the uniform URL `/webhook/:domain_id/:workspace/:source` (and `/webhook/pool/default/:source` for common pool routing). Sources can require provider signatures and named tokens. The dashboard supports local users, email-based usernames, roles (`super_admin`/`admin`/`support` in Site Admin; `admin`/`operator` in standard orgs), invitations (SMTP + copyable one-time links), impersonation, SSO/OIDC, and artifact locking. Critical sources, routers, and endpoints can be locked to prevent accidental edits.
 
 ### Operations
 Export and import configuration, back up the gateway, run HTTP, webhook, or SQL cron jobs, and drain traffic for maintenance. SQL cron jobs can delete only from the events table, so cleanup rules can keep failed events for investigation.
@@ -79,6 +79,21 @@ These are the operating controls that matter most when one source feeds receiver
 | **Kafka reply publishing** | After the final HTTP attempt, publish the destination response to a per-endpoint Kafka topic so a front-end app can wait, correlate by `event_id`, and answer its caller. |
 
 Worked scenarios for these controls, including the App X synchronous POST flow, are in [Use cases](./docs/use-cases.md).
+
+---
+
+## Observed Performance
+
+As a rough baseline from a single-node **UpCloud VPS (4 vCPU, 8 GB RAM)** running the full stack:
+
+| Workload | Throughput | Notes |
+|---|---|---|
+| **Ingestion** | ~300 events/sec | Accepting and durably persisting incoming webhooks |
+| **Queue drain (delivery)** | ~150 events/sec | Load balancing across two endpoints, no payload transformation |
+
+![15-minute load test on UpCloud 4 vCPU / 8 GB RAM VPS: 119,486 webhooks, 100% delivery rate, 0 dead letters](./docs/images/benchmark-4vcpu-8gb.png)
+
+Actual numbers vary with payload size, receiver latency, TLS overhead, database disk IOPS, transform scripts, and the number of ingest/worker replicas. See [`examples/stressTest`](./examples/stressTest/README.md) to benchmark your own deployment.
 
 ---
 
@@ -128,6 +143,7 @@ node dist/index.js start
 |---|---|
 | [Documentation home](./docs/README.md) | Index of every guide |
 | [Technical architecture](./docs/architecture.md) | Components, main source files, event lifecycle, delivery states, and limitations |
+| [Multi-organization & common pool](./docs/multi-organization.md) | Organizations, workspaces, roles, impersonation, invitations, SMTP, VM pools, common pool routing, and uniform `/webhook/:domain_id/:workspace/:source` URLs |
 | [Configuration & backups](./docs/configuration.md) | Environment variables, live limits, optional YAML, backup and restore |
 | [Security guide](./docs/security.md) | Dashboard auth, source tokens, signing secrets, network hardening |
 | [Users, roles & SSO](./docs/auth-and-sso.md) | Local users, roles, and OpenID Connect setup |

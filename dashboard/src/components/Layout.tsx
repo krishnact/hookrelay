@@ -13,6 +13,8 @@ import {
   RouterIcon,
   SendIcon,
   SettingsIcon,
+  ShieldCheckIcon,
+  SlidersIcon,
 } from './Icons.tsx';
 import { ThemeSelector } from './ThemeSelector.tsx';
 import { TimeRangePicker } from './TimeRangePicker.tsx';
@@ -32,6 +34,8 @@ interface LayoutProps {
   workspaces?: WorkspaceSummary[];
   activeWorkspaceSlug?: string;
   onSwitchWorkspace?: (slug: string) => void;
+  onSwitchOrganization?: (orgId: string) => void;
+  onStopImpersonation?: () => void;
   sseConnected: boolean;
   updatesPaused: boolean;
   onTogglePause: () => void;
@@ -82,9 +86,14 @@ const NAV_GROUPS = [
     label: 'Operations',
     items: [
       { id: 'diagnostics', label: 'Diagnostics', icon: AlertTriangleIcon },
-      { id: 'retry', label: 'Settings', icon: SettingsIcon },
+      { id: 'settings', label: 'Settings', icon: SettingsIcon },
     ],
   },
+] as const;
+
+const ADMIN_NAV_ITEMS = [
+  { id: 'platform', label: 'Platform Settings', icon: SlidersIcon, siteAdminOnly: false },
+  { id: 'site-admin', label: 'Site Admin', icon: ShieldCheckIcon, siteAdminOnly: true },
 ] as const;
 
 export function Layout({
@@ -98,6 +107,8 @@ export function Layout({
   workspaces = [],
   activeWorkspaceSlug = 'default',
   onSwitchWorkspace,
+  onSwitchOrganization,
+  onStopImpersonation,
   sseConnected,
   updatesPaused,
   onTogglePause,
@@ -129,7 +140,36 @@ export function Layout({
   }, [sidebarCollapsed]);
 
   return (
-    <div className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
+    <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100dvh' }}>
+      {currentUser?.impersonation?.active && (
+        <div
+          role="alert"
+          style={{
+            background: 'var(--warning-color, #d97706)',
+            color: '#fff',
+            padding: '8px 16px',
+            fontSize: '13px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            zIndex: 50,
+          }}
+        >
+          <span>
+            Impersonating <strong>{currentUser.impersonation.target_organization_name}</strong> (
+            <code className="mono">{currentUser.impersonation.target_organization_domain_id}</code>) as{' '}
+            <strong>{currentUser.impersonation.target_role}</strong>
+            {' · '}expires {new Date(currentUser.impersonation.expires_at).toLocaleTimeString()}
+          </span>
+          {onStopImpersonation && (
+            <button type="button" className="btn btn-secondary btn-xs" onClick={onStopImpersonation}>
+              Exit Impersonation
+            </button>
+          )}
+        </div>
+      )}
+      <div className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`} style={{ flex: 1 }}>
       <aside className="sidebar" aria-hidden={sidebarCollapsed} inert={sidebarCollapsed}>
         <div className="sidebar-brand">
           <img className="brand-mark" src="/logo.svg" alt="" />
@@ -147,6 +187,77 @@ export function Layout({
             <PanelLeftIcon size={15} />
           </button>
         </div>
+
+        {currentUser && (currentUser.organization_name || currentUser.organization_slug || currentUser.organization_domain_id) && (
+          <div style={{ padding: '0 12px 8px 12px' }}>
+            <span
+              style={{
+                display: 'block',
+                fontSize: '10px',
+                textTransform: 'uppercase',
+                letterSpacing: '0.06em',
+                color: 'var(--text-muted)',
+                fontWeight: 600,
+                marginBottom: '4px',
+              }}
+            >
+              Organization
+            </span>
+            {currentUser.memberships && currentUser.memberships.length > 1 && onSwitchOrganization && !currentUser.impersonation?.active ? (
+              <select
+                aria-label="Active organization"
+                className="input"
+                value={currentUser.organization_id || ''}
+                onChange={(e) => onSwitchOrganization(e.target.value)}
+                style={{ width: '100%', padding: '6px 8px', fontSize: '12.5px', fontWeight: 500 }}
+              >
+                {currentUser.memberships.map((m) => (
+                  <option key={m.organization_id} value={m.organization_id}>
+                    {m.organization_name} ({m.role})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <div
+                aria-label="Active organization"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '6px',
+                  padding: '6px 8px',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  color: 'var(--text-primary)',
+                  background: 'var(--surface-raised, rgba(255, 255, 255, 0.03))',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: '6px',
+                  minWidth: 0,
+                }}
+              >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {currentUser.organization_name || currentUser.organization_slug || currentUser.organization_domain_id}
+                </span>
+                {currentUser.organization_domain_id && (
+                  <code
+                    className="mono"
+                    title="Organization domain ID"
+                    style={{
+                      fontSize: '10.5px',
+                      color: 'var(--text-muted)',
+                      background: 'var(--hover-bg-muted)',
+                      padding: '1px 5px',
+                      borderRadius: '4px',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {currentUser.organization_domain_id}
+                  </code>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {workspaces.length > 0 && onSwitchWorkspace && (
           <div
@@ -243,6 +354,27 @@ export function Layout({
               })}
             </div>
           ))}
+          {(!authEnabled || currentUser?.is_site_admin_org) && (
+            <div className="nav-group">
+              <div className="nav-section-label">Administration</div>
+              {ADMIN_NAV_ITEMS.filter((item) => !item.siteAdminOnly || currentUser?.is_site_admin_org).map((item) => {
+                const Icon = item.icon;
+                const active = currentPage === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onNavigate(item.id)}
+                    className={`nav-btn ${active ? 'nav-btn-active' : ''}`}
+                    aria-current={active ? 'page' : undefined}
+                  >
+                    <Icon size={15} />
+                    <span style={{ flex: 1, textAlign: 'left' }}>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </nav>
 
         <div className="sidebar-status">
@@ -370,6 +502,20 @@ export function Layout({
             </div>
           </div>
           <div className="topbar-actions">
+            {currentUser && (currentUser.organization_name || currentUser.organization_domain_id) && (
+              <span
+                className="badge badge-neutral"
+                title={`Active Organization${currentUser.organization_domain_id ? ` (${currentUser.organization_domain_id})` : ''}`}
+                style={{ maxWidth: '220px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+              >
+                <span>{currentUser.organization_name || currentUser.organization_slug}</span>
+                {currentUser.organization_domain_id ? (
+                  <code className="mono" style={{ opacity: 0.75, marginLeft: '4px' }}>
+                    {currentUser.organization_domain_id}
+                  </code>
+                ) : null}
+              </span>
+            )}
             {timeRange && onTimeRangeChange && (
               <TimeRangePicker value={timeRange} onChange={onTimeRangeChange} />
             )}
@@ -462,6 +608,7 @@ export function Layout({
           )}
           {children}
         </main>
+      </div>
       </div>
     </div>
   );

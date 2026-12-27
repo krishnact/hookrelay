@@ -1,7 +1,8 @@
 import type { Pool, PoolClient } from 'pg';
 import { applyTransform, type TransformDecisions, resolveDynamicEndpointUrl } from './transform.js';
 import { buildDeliveryContext } from './templates.js';
-import { runRoutingHook } from './routing-hooks.js';
+import { hasRoutingHook as routingHookExists, runRoutingHook } from './routing-hooks.js';
+import type { ParsedBodyHint } from './pool-routing.js';
 import {
   filterRoutesForEvent,
   insertRouteDeliveries,
@@ -22,6 +23,7 @@ export interface DispatchEventInput {
   eventType: string | null;
   headers: Record<string, string>;
   body: string;
+  parsedBody?: ParsedBodyHint;
   query?: string;
   signatureValid?: boolean | number | null;
   authTokenValid?: boolean | number | null;
@@ -52,17 +54,23 @@ export function buildEventRegistry(routes: RouteMatch[]): EventRegistry {
   return Object.freeze(frozen);
 }
 
-function payloadEventType(body: string): string | null {
-  try {
-    const payload: unknown = JSON.parse(body);
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
-    const event = payload as Record<string, unknown>;
-    for (const key of ['event_type', 'eventType', 'eventtype', 'EventType']) {
-      const value = event[key];
-      if (typeof value === 'string' && value.trim()) return value.trim();
+function payloadEventType(body: string, parsedHint?: ParsedBodyHint): string | null {
+  let payload: unknown;
+  if (parsedHint) {
+    if (!parsedHint.valid) return null;
+    payload = parsedHint.parsed;
+  } else {
+    try {
+      payload = JSON.parse(body);
+    } catch {
+      return null;
     }
-  } catch {
-    return null;
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const event = payload as Record<string, unknown>;
+  for (const key of ['event_type', 'eventType', 'eventtype', 'EventType']) {
+    const value = event[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
   }
   return null;
 }
@@ -159,16 +167,31 @@ export async function dispatchEventDeliveries(
   input: DispatchEventInput,
 ): Promise<string[]> {
   const ids: string[] = [];
-  const eventRegistry = buildEventRegistry(input.routes);
+  const groups = groupRoutesByRouter(input.routes);
   const domainId = queryDomainId(input.query ?? '');
-  const registryEventType = payloadEventType(input.body) ?? input.eventType;
-  const registeredEndpointIds =
-    domainId && registryEventType
-      ? eventRegistry[domainId]?.[registryEventType]
+
+  // Lazily construct and freeze eventRegistry only when domain_id routing or a routing hook needs it.
+  let cachedEventRegistry: EventRegistry | null = null;
+  let cachedPlatform: Readonly<{ eventRegistry: EventRegistry }> | null = null;
+  const getPlatform = () => {
+    if (!cachedPlatform) {
+      cachedEventRegistry = buildEventRegistry(input.routes);
+      cachedPlatform = Object.freeze({ eventRegistry: cachedEventRegistry });
+    }
+    return cachedPlatform;
+  };
+
+  let registryEventType: string | null = input.eventType;
+  let registrySelection: string[] | null = null;
+  if (domainId) {
+    registryEventType = payloadEventType(input.body, input.parsedBody) ?? input.eventType;
+    const registeredEndpointIds = registryEventType
+      ? getPlatform().eventRegistry[domainId]?.[registryEventType]
       : undefined;
-  const registrySelection = registeredEndpointIds?.length ? [...registeredEndpointIds] : null;
-  const preRoutingPlatform = Object.freeze({ eventRegistry });
-  for (const candidateRoutes of groupRoutesByRouter(input.routes)) {
+    registrySelection = registeredEndpointIds?.length ? [...registeredEndpointIds] : null;
+  }
+
+  for (const candidateRoutes of groups) {
     let routerRoutes = candidateRoutes;
     let first = routerRoutes[0];
     let endpoints = routerRoutes.map((route) => ({
@@ -222,15 +245,18 @@ export async function dispatchEventDeliveries(
     let endpointSelectionApplied = false;
     let processingStage = 'pre-routing hook';
     try {
-      const preHook = await runRoutingHook('pre-routing', first.router_name, {
-        body: eventBody,
-        headers: eventHeaders,
-        query: eventQuery,
-        eventType,
-        sourceName: input.source.name,
-        context: buildContext(eventBody, eventHeaders, eventQuery, eventType),
-        platform: preRoutingPlatform,
-      });
+      const preHookExists = await routingHookExists('pre-routing', first.router_name);
+      const preHook = preHookExists
+        ? await runRoutingHook('pre-routing', first.router_name, {
+            body: eventBody,
+            headers: eventHeaders,
+            query: eventQuery,
+            eventType,
+            sourceName: input.source.name,
+            context: buildContext(eventBody, eventHeaders, eventQuery, eventType),
+            platform: getPlatform(),
+          })
+        : undefined;
       if (preHook) {
         hasRoutingHook = true;
         eventBody = preHook.body;
@@ -290,15 +316,18 @@ export async function dispatchEventDeliveries(
       }
 
       processingStage = 'post-routing hook';
-      const postHook = await runRoutingHook('post-routing', first.router_name, {
-        body: eventBody,
-        headers: eventHeaders,
-        query: eventQuery,
-        eventType,
-        sourceName: input.source.name,
-        context: buildContext(eventBody, eventHeaders, eventQuery, eventType),
-        platform: preRoutingPlatform,
-      });
+      const postHookExists = await routingHookExists('post-routing', first.router_name);
+      const postHook = postHookExists
+        ? await runRoutingHook('post-routing', first.router_name, {
+            body: eventBody,
+            headers: eventHeaders,
+            query: eventQuery,
+            eventType,
+            sourceName: input.source.name,
+            context: buildContext(eventBody, eventHeaders, eventQuery, eventType),
+            platform: getPlatform(),
+          })
+        : undefined;
       if (postHook) {
         hasRoutingHook = true;
         eventBody = postHook.body;

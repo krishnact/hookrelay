@@ -370,3 +370,29 @@ export function MonitorIcon(props: IconProps) {
     </IconBase>
   );
 }
+
+export function SlidersIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <line x1="4" x2="4" y1="21" y2="14" />
+      <line x1="4" x2="4" y1="10" y2="3" />
+      <line x1="12" x2="12" y1="21" y2="12" />
+      <line x1="12" x2="12" y1="8" y2="3" />
+      <line x1="20" x2="20" y1="21" y2="16" />
+      <line x1="20" x2="20" y1="12" y2="3" />
+      <line x1="2" x2="6" y1="14" y2="14" />
+      <line x1="10" x2="14" y1="8" y2="8" />
+      <line x1="18" x2="22" y1="16" y2="16" />
+    </IconBase>
+  );
+}
+
+/** Pipeline re-run icon (dashed ring + play triangle), distinct from RefreshIcon. */
+export function ReprocessIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <circle cx="12" cy="12" r="9" strokeDasharray="3.2 2.8" />
+      <polygon points="10 8.5 16 12 10 15.5 10 8.5" fill="currentColor" stroke="none" />
+    </IconBase>
+  );
+}

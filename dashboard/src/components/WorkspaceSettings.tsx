@@ -20,12 +20,14 @@ export interface WorkspaceSummary {
 
 interface WorkspaceSettingsProps {
   activeWorkspaceSlug: string;
+  organizationDomainId?: string | null;
   isAdmin: boolean;
   onWorkspacesChanged: (nextSlug?: string) => void;
 }
 
 export function WorkspaceSettings({
   activeWorkspaceSlug,
+  organizationDomainId,
   isAdmin,
   onWorkspacesChanged,
 }: WorkspaceSettingsProps) {
@@ -96,7 +98,7 @@ export function WorkspaceSettings({
         });
         setFeedback({
           type: 'success',
-          message: `Created workspace "${created.name}". Webhook base path: /webhook/${created.slug}/:source`,
+          message: `Created workspace "${created.name}". Webhook base path: /webhook/${organizationDomainId || 'default'}/${created.slug}/:source`,
         });
         setDrawerOpen(false);
         await loadWorkspaces();
@@ -142,9 +144,11 @@ export function WorkspaceSettings({
           <div>
             <h2 className="card-title">Workspaces / Projects</h2>
             <p className="card-subtitle">
-              Isolate sources, endpoints, events, auth tokens, saved filters, and cron jobs per project.
-              Webhooks route via <code className="mono">/webhook/&lt;workspace&gt;/&lt;source&gt;</code>{' '}
-              (or <code className="mono">/webhook/&lt;source&gt;</code> for <code className="mono">default</code>).
+              Group sources, endpoints, events, auth tokens, saved filters, and cron jobs inside your organization.
+              Webhooks route via{' '}
+              <code className="mono">
+                /webhook/{organizationDomainId || 'default'}/&lt;workspace&gt;/&lt;source&gt;
+              </code>.
             </p>
           </div>
           {isAdmin && (
@@ -192,7 +196,7 @@ export function WorkspaceSettings({
                       </td>
                       <td>
                         <code className="mono" style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-                          /webhook/{ws.slug}/:source
+                          /webhook/{organizationDomainId || 'default'}/{ws.slug}/:source
                         </code>
                       </td>
                       <td style={{ textAlign: 'right' }}>{ws.source_count ?? 0}</td>
@@ -268,7 +272,10 @@ export function WorkspaceSettings({
               disabled={Boolean(editing) || saving}
             />
             <span className="field-hint">
-              Webhook path: <code className="mono">/webhook/{slug || 'billing-prod'}/&lt;source&gt;</code>
+              Webhook path:{' '}
+              <code className="mono">
+                /webhook/{organizationDomainId || 'default'}/{slug || 'billing-prod'}/&lt;source&gt;
+              </code>
             </span>
           </div>
 

@@ -244,6 +244,8 @@ async def run(args):
     previous = stats.snapshot()
     send_ended_at = started_at
 
+    receive_url = f"http://{args.listen_host}:{args.receive_port}{args.receive_path}"
+
     def report(final=False, phase="RUNNING"):
         nonlocal last_report, previous
         now = time.monotonic()
@@ -255,6 +257,7 @@ async def run(args):
         interactive = sys.stdout.isatty() and not args.no_clear and not final
         lines = [
             f"WEBHOOK LOAD TEST | {phase} | elapsed {now-started_at:.1f}s",
+            f"Receive URL: {receive_url} | run={stats.run}",
             f"Target {target:,.0f}/s | Sending {rates[0]:,.1f}/s | "
             f"Accepted {rates[1]:,.1f}/s | Receiving {rates[2]:,.1f}/s | Unique {rates[3]:,.1f}/s",
             f"Sent {stats.started:,} | HTTP 2xx {stats.accepted:,} | "

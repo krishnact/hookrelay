@@ -20,6 +20,14 @@ describe('assigned read-only domain_id', () => {
           is_env_admin: false,
           must_change_password: false,
           has_local_password: true,
+          owner_key: 'user:usr_1',
+          organization_id: 'org_acme',
+          organization_slug: 'acme',
+          organization_name: 'Acme',
+          organization_domain_id: 'dom_alice',
+          organization_status: 'active',
+          is_site_admin_org: false,
+          org_role: 'operator',
         };
       } else {
         request.authUser = {
@@ -31,6 +39,14 @@ describe('assigned read-only domain_id', () => {
           is_env_admin: true,
           must_change_password: false,
           has_local_password: false,
+          owner_key: 'env:admin',
+          organization_id: 'org_site_admin',
+          organization_slug: 'site-admin',
+          organization_name: 'Site Admin',
+          organization_domain_id: '',
+          organization_status: 'active',
+          is_site_admin_org: true,
+          org_role: 'super_admin',
         };
       }
     });
@@ -44,7 +60,7 @@ describe('assigned read-only domain_id', () => {
     });
     expect(localRes.statusCode).toBe(200);
     expect(localRes.json()).toEqual({
-      profiles: [{ display_name: 'Alice', domain_id: 'dom_alice' }],
+      profiles: [{ display_name: 'Acme', domain_id: 'dom_alice' }],
     });
     expect(query).not.toHaveBeenCalled();
 
@@ -62,12 +78,9 @@ describe('assigned read-only domain_id', () => {
   it('auto-assigns caller domain_id on POST and blocks non-admins from assigning another user domain_id', async () => {
     const query = vi.fn(async (sql: string) => {
       if (sql.includes('FROM workspaces')) {
-        return { rows: [{ id: 'ws_default', slug: 'default', name: 'Default', is_default: 1 }] };
+        return { rows: [{ id: 'ws_default', organization_id: 'org_acme', slug: 'default', name: 'Default', is_default: 1 }] };
       }
-      if (sql.includes('SELECT 1 FROM users WHERE domain_id')) {
-        return { rows: [{ '?column?': 1 }] };
-      }
-      if (sql.includes('SELECT * FROM endpoints WHERE id = $1')) {
+      if (sql.includes('FROM endpoints e') && sql.includes('WHERE e.id = $1')) {
         return {
           rows: [
             {
@@ -111,6 +124,14 @@ describe('assigned read-only domain_id', () => {
         is_env_admin: false,
         must_change_password: false,
         has_local_password: true,
+        owner_key: 'user:usr_1',
+        organization_id: 'org_acme',
+        organization_slug: 'acme',
+        organization_name: 'Acme',
+        organization_domain_id: 'dom_alice',
+        organization_status: 'active',
+        is_site_admin_org: false,
+        org_role: 'operator',
       };
     });
     await app.register(endpointRoutes, { prefix: '/api/endpoints' });
@@ -136,7 +157,7 @@ describe('assigned read-only domain_id', () => {
     });
     expect(created.statusCode).toBe(200);
     const insertCall = query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO endpoints'));
-    expect(insertCall?.[1][25]).toBe('dom_alice');
+    expect(insertCall?.[1][1]).toBe('org_acme');
 
     await app.close();
   });
@@ -146,7 +167,7 @@ describe('assigned read-only domain_id', () => {
       if (sql.includes('FROM workspaces')) {
         return { rows: [{ id: 'ws_default', slug: 'default', name: 'Default', is_default: 1 }] };
       }
-      if (sql.includes('FROM endpoints WHERE id = $1 AND workspace_id = $2')) {
+      if (sql.includes('FROM endpoints e') && sql.includes('WHERE e.id = $1 AND e.workspace_id = $2')) {
         return {
           rows: [
             {
@@ -186,6 +207,14 @@ describe('assigned read-only domain_id', () => {
         is_env_admin: false,
         must_change_password: false,
         has_local_password: true,
+        owner_key: 'user:usr_1',
+        organization_id: 'org_acme',
+        organization_slug: 'acme',
+        organization_name: 'Acme',
+        organization_domain_id: 'dom_alice',
+        organization_status: 'active',
+        is_site_admin_org: false,
+        org_role: 'operator',
       };
     });
     await app.register(endpointRoutes, { prefix: '/api/endpoints' });

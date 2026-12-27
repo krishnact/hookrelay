@@ -25,11 +25,11 @@ The stored event body stays the original payload. Transforms apply only to the o
 ## Try it
 
 ```bash
-curl -X POST http://127.0.0.1:9090/webhook/set-transform-shop \
+curl -X POST http://127.0.0.1:9090/webhook/default/default/set-transform-shop \
   -H "content-type: application/json" \
   -d "{\"type\":\"order.created\",\"id\":\"ord_t1\",\"status\":\"paid\",\"total\":19}"
 
-curl -X POST http://127.0.0.1:9090/webhook/set-transform-shop \
+curl -X POST http://127.0.0.1:9090/webhook/default/default/set-transform-shop \
   -H "content-type: application/json" \
   -d "{\"type\":\"order.created\",\"id\":\"ord_t2\",\"status\":\"cancelled\",\"total\":19}"
 ```

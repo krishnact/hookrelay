@@ -2,9 +2,9 @@
 
 [Docs home](./README.md) · [Architecture](./architecture.md) · [Back to README](../README.md) · [Configuration](./configuration.md) · [API Reference](./api-reference.md)
 
-hookrelay ingests and delivers **HTTP**. Kafka, RabbitMQ, NATS, MQTT, SQS, and similar systems can still work with this server through a small bridge that turns broker messages into `POST /webhook/:source` calls, and turns hookrelay HTTP deliveries back into broker publishes.
+hookrelay ingests and delivers **HTTP**. Kafka, RabbitMQ, NATS, MQTT, SQS, and similar systems can still work with this server through a small bridge that turns broker messages into `POST /webhook/:domain_id/:workspace/:source` calls, and turns hookrelay HTTP deliveries back into broker publishes.
 
-A separate optional Kafka connection can publish each endpoint’s **HTTP response** after the final delivery attempt. Configure that reply publisher in **Settings → Kafka reply**, or with `HOOKRELAY_KAFKA_BROKERS` as the starting default, and set a per-endpoint `kafka_reply_topic`. It is not the Redpanda Connect bridge. See [Kafka reply publishing](#kafka-reply-publishing).
+A separate optional Kafka connection can publish each endpoint’s **HTTP response** after the final delivery attempt. Configure that reply publisher in **Platform Settings → Kafka Reply**, or with `HOOKRELAY_KAFKA_BROKERS` as the starting default, and set a per-endpoint `kafka_reply_topic`. It is not the Redpanda Connect bridge. See [Kafka reply publishing](#kafka-reply-publishing).
 
 The examples below use **[Redpanda Connect](https://docs.redpanda.com/redpanda-connect/about/)** because one process can speak Kafka/Redpanda, AMQP 0.9.1 (RabbitMQ), HTTP, NATS, MQTT, and several cloud queues. Other workable bridges include Kafka Connect HTTP sinks, Confluent REST Proxy, Apache Camel, Vector, Node-RED, and n8n. Any of those can sit beside hookrelay as long as they POST JSON to a hookrelay source.
 
@@ -17,7 +17,7 @@ These broker services are **optional**. They are not part of the default `docker
 ```mermaid
 flowchart LR
   Brokers["Kafka / RabbitMQ producers"] -->|"consume messages"| Bridge["Redpanda Connect"]
-  Bridge -->|"POST /webhook/:source"| Ingest["hookrelay ingest"]
+  Bridge -->|"POST /webhook/:domain_id/:workspace/:source"| Ingest["hookrelay ingest"]
   Ingest -->|"store and route events"| Workers["hookrelay workers"]
   Workers -->|"HTTP delivery or broker publish"| Dest["HTTP destinations or broker publish"]
 ```
@@ -136,9 +136,9 @@ This path publishes the destination’s response, not the outbound request body.
 
 App X can offer a synchronous POST API on top of this path. It receives the caller’s POST, sends the message to HookRelay, gets the message id, and waits on a Kafka reply topic. When the endpoint POST is done, HookRelay publishes the destination response on the Kafka bus. App X reads that reply, correlates it with the event id, and returns the result to the caller. The full App X setup is in [Use cases](./use-cases.md#app-x-synchronous-post-over-hookrelay-and-kafka).
 
-1. Open **Settings → Kafka reply**. Enter brokers, optional TLS and SASL, then use **Test connection**. Save to apply the change live. `HOOKRELAY_KAFKA_BROKERS` and the other `HOOKRELAY_KAFKA_*` variables remain optional starting defaults. Leave publishing off to skip replies even if an endpoint has a topic.
+1. Open **Platform Settings → Kafka Reply**. Enter brokers, optional TLS and SASL, then use **Test connection**. Save to apply the change live. `HOOKRELAY_KAFKA_BROKERS` and the other `HOOKRELAY_KAFKA_*` variables remain optional starting defaults. Leave publishing off to skip replies even if an endpoint has a topic.
 2. Set `kafka_reply_topic` on the endpoint. Several endpoints may share one topic.
-3. POST to `/webhook/:source`. The `202` body includes `event_id`.
+3. POST to `/webhook/:domain_id/:workspace/:source` (e.g. `/webhook/default/default/orders`). The `202` body includes `event_id`.
 4. After the final HTTP attempt, HookRelay publishes a JSON reply keyed by `event_id`. Intermediate retries are not published.
 
 The reply includes `event_id`, `delivery_id`, `endpoint_id`, `status` (`success` or `dead`), `response_status`, `response_headers`, `response_body`, and `error`. If Kafka is briefly unavailable, the reply stays in PostgreSQL and workers retry the publish without sending the HTTP request again.
@@ -149,7 +149,7 @@ This connection is independent of `KAFKA_INGEST_TOPIC` and `KAFKA_EGRESS_TOPIC`,
 
 ## Notes
 
-- Point ingress at the **ingest** service (`http://ingest:9092/webhook/<source>`) so broker traffic uses the durable WAL path.
+- Point ingress at the **ingest** service (`http://ingest:9092/webhook/default/default/<source>`) so broker traffic uses the durable WAL path.
 - If the source has auth tokens, add `X-HookRelay-Token` to the Connect `http_client.headers` block.
 - Broker images keep their own container users. If Kafka or RabbitMQ cannot write `${DATA_DIR}/kafka` or `${DATA_DIR}/rabbitmq`, fix ownership of those folders.
 - `docker.redpanda.com/redpandadata/connect:latest` is used so the examples track current Connect components. Pin a version tag for production.

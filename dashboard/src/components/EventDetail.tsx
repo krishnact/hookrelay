@@ -11,6 +11,7 @@ import {
   CheckIcon,
   CopyIcon,
   RefreshIcon,
+  ReprocessIcon,
   TrashIcon,
   XIcon,
 } from './Icons.tsx';
@@ -187,6 +188,7 @@ export function EventDetail({ eventId, onBack }: EventDetailProps) {
               onClick={handleReprocessTransformFailed}
               disabled={reprocessing}
             >
+              <ReprocessIcon size={13} />
               {reprocessing ? 'Reprocessing...' : 'Reprocess Transform Failed'}
             </button>
           )}

@@ -20,6 +20,7 @@ import {
   verifyOidcTx,
   type OidcProviderRow,
 } from '../oidc.js';
+import { invalidateUserMembershipCache } from '../organizations.js';
 
 const SLUG_REGEX = /^[a-z0-9][a-z0-9-]{1,39}$/;
 
@@ -210,8 +211,8 @@ export const oidcPublicRoutes: FastifyPluginAsync = async (fastify) => {
       );
 
       // Look up existing linked identity
-      const idRes = await db.query<{ user_id: string; active: number; role: string }>(
-        `SELECT ui.user_id, u.active, u.role
+      const idRes = await db.query<{ user_id: string; active: number; username: string }>(
+        `SELECT ui.user_id, u.active, u.username
          FROM user_identities ui
          JOIN users u ON u.id = ui.user_id
          WHERE ui.provider_id = $1 AND ui.subject = $2`,
@@ -225,14 +226,44 @@ export const oidcPublicRoutes: FastifyPluginAsync = async (fastify) => {
         }
         userId = idRes.rows[0].user_id;
 
-        // Keep role synced when an admin_claim mapping is configured
+        // Upgrade legacy fallback usernames (sso-xxxxxx) to the user's email when available.
+        let upgradedUsername: string | null = null;
+        if (email && /^sso-[0-9a-f]{6}$/.test(idRes.rows[0].username)) {
+          const candidate = sanitizeOidcUsername(email);
+          const envUsername = (process.env.HOOKRELAY_USERNAME ?? '').trim().toLowerCase();
+          if (candidate !== envUsername) {
+            const check = await db.query('SELECT 1 FROM users WHERE username = $1 AND id <> $2', [candidate, userId]);
+            if (check.rowCount === 0) upgradedUsername = candidate;
+          }
+        }
+
+        // Keep membership role synced when an admin_claim mapping is configured
         if (provider.admin_claim && provider.admin_claim_value) {
           await db.query(
-            'UPDATE users SET role = $1, display_name = COALESCE($2, display_name), last_login_at = NOW(), updated_at = NOW() WHERE id = $3',
-            [mappedRole, displayName, userId],
+            `UPDATE users
+             SET display_name = COALESCE($1, display_name),
+                 email = COALESCE($2, email),
+                 username = COALESCE($3, username),
+                 last_login_at = NOW(),
+                 updated_at = NOW()
+             WHERE id = $4`,
+            [displayName, email ? email.toLowerCase() : null, upgradedUsername, userId],
           );
+          await db.query(
+            `UPDATE organization_memberships SET role = $1, updated_at = NOW()
+             WHERE user_id = $2 AND organization_id = 'org_default'`,
+            [mappedRole === 'admin' ? 'admin' : 'operator', userId],
+          );
+          await invalidateUserMembershipCache(userId);
         } else {
-          await db.query('UPDATE users SET last_login_at = NOW() WHERE id = $1', [userId]);
+          await db.query(
+            `UPDATE users
+             SET email = COALESCE($1, email),
+                 username = COALESCE($2, username),
+                 last_login_at = NOW()
+             WHERE id = $3`,
+            [email ? email.toLowerCase() : null, upgradedUsername, userId],
+          );
         }
       } else {
         if (Number(provider.auto_create_users) !== 1) {
@@ -243,9 +274,10 @@ export const oidcPublicRoutes: FastifyPluginAsync = async (fastify) => {
         }
 
         const baseUsername = sanitizeOidcUsername(
-          typeof mergedClaims.preferred_username === 'string'
-            ? mergedClaims.preferred_username
-            : email || `${provider.slug}-${subject.slice(0, 8)}`,
+          email ||
+            (typeof mergedClaims.preferred_username === 'string'
+              ? mergedClaims.preferred_username
+              : `${provider.slug}-${subject.slice(0, 8)}`),
         );
 
         let finalUsername = baseUsername;
@@ -253,15 +285,22 @@ export const oidcPublicRoutes: FastifyPluginAsync = async (fastify) => {
         for (let attempt = 0; attempt < 10; attempt++) {
           const check = await db.query('SELECT 1 FROM users WHERE username = $1', [finalUsername]);
           if (check.rowCount === 0 && finalUsername !== envUsername) break;
-          finalUsername = `${baseUsername.slice(0, 30)}-${nanoid(4).toLowerCase()}`;
+          finalUsername = `${baseUsername.slice(0, 190)}-${nanoid(4).toLowerCase()}`;
         }
 
         userId = `usr_${nanoid(12)}`;
         await db.query(
-          `INSERT INTO users (id, username, domain_id, display_name, password_hash, role, active, must_change_password, last_login_at)
-           VALUES ($1, $2, $3, $4, $5, $6, 1, 0, NOW())`,
-          [userId, finalUsername, `dom_${nanoid(16).toLowerCase()}`, displayName, OIDC_PASSWORD_SENTINEL, mappedRole],
+          `INSERT INTO users (id, username, email, display_name, password_hash, active, must_change_password, last_login_at)
+           VALUES ($1, $2, $3, $4, $5, 1, 0, NOW())`,
+          [userId, finalUsername, email ? email.toLowerCase() : null, displayName, OIDC_PASSWORD_SENTINEL],
         );
+        await db.query(
+          `INSERT INTO organization_memberships (organization_id, user_id, role)
+           VALUES ('org_default', $1, $2)
+           ON CONFLICT (organization_id, user_id) DO NOTHING`,
+          [userId, mappedRole === 'admin' ? 'admin' : 'operator'],
+        );
+        await invalidateUserMembershipCache(userId);
         await db.query(
           `INSERT INTO user_identities (id, user_id, provider_id, subject, email)
            VALUES ($1, $2, $3, $4, $5)`,
@@ -287,8 +326,8 @@ export const oidcAdminRoutes: FastifyPluginAsync = async (fastify) => {
   const { db } = fastify;
 
   fastify.addHook('onRequest', async (request, reply) => {
-    if (!request.authUser?.is_env_admin) {
-      return reply.status(403).send({ error: 'Only the env-defined admin can manage SSO providers.' });
+    if (!request.authUser?.is_site_admin_org || (request.method !== 'GET' && request.method !== 'HEAD' && request.authUser.org_role === 'support')) {
+      return reply.status(403).send({ error: 'Site Admin access required to manage SSO providers.' });
     }
   });
 

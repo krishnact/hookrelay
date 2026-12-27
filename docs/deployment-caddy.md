@@ -138,7 +138,7 @@ hooks.example.com {
 Take any node out of rotation from the Dashboard (**Operations → Diagnostics → Overview → Load Balancer & Traffic Control → Take Down (Drain)**) or via API:
 
 ```bash
-# 1. Mark node 1 DOWN (immediately returns 503 on /readyz, /api/health, and /webhook/:source)
+# 1. Mark node 1 DOWN (immediately returns 503 on /readyz, /api/health, and /webhook/:domain_id/:workspace/:source)
 curl -u "$HOOKRELAY_USERNAME:$HOOKRELAY_PASSWORD" \
   -X POST http://hookrelay-1:9090/api/system/drain \
   -H "Content-Type: application/json" \

@@ -15,15 +15,15 @@ import {
 import { opendir, rename as renameAsync, stat as statAsync, unlink as unlinkAsync } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { nanoid } from 'nanoid';
-import { getPool, withTransaction } from '../db/connection.js';
-import { getProvider } from '../providers/registry.js';
-import { parseBodyEventType } from './parser.js';
-import { loadSourceRoutes } from '../routing.js';
-import { dispatchEventDeliveries } from '../delivery/router-dispatch.js';
-import type { Source } from '../types/index.js';
+import {
+  DEFAULT_DRAIN_BATCH_MAX_BYTES,
+  DEFAULT_DRAIN_BATCH_SIZE,
+  drainEnvelopeBatchToPostgres,
+  parseClampedEnvInt,
+  type BatchDrainHandler,
+  type DrainOutcome,
+} from './batch-drain.js';
 import type { EndpointRateLimiter } from '../delivery/rate-limiter.js';
-import { deliveryEvents } from '../delivery/worker.js';
-import { broadcastSSE, notifyDashboardEventNew } from '../api/sse.js';
 import { metrics } from '../metrics.js';
 
 export interface SpoolEnvelope {
@@ -68,6 +68,9 @@ export interface SpoolOptions {
   rejectedMaxFiles?: number;
   rejectedRetentionDays?: number;
   drainBatchSize?: number;
+  drainCommitBatchSize?: number;
+  drainBatchMaxBytes?: number;
+  batchHandler?: BatchDrainHandler;
   countScanCap?: number;
 }
 
@@ -113,6 +116,8 @@ export class WebhookSpool {
   private rejectedMaxFiles: number;
   private rejectedRetentionDays: number;
   private readonly drainBatchSize: number;
+  private readonly drainCommitBatchSize: number;
+  private readonly drainBatchMaxBytes: number;
   private countScanCap: number;
 
   private writtenTotal = 0;
@@ -135,6 +140,7 @@ export class WebhookSpool {
   private lastDrainError: string | null = null;
 
   private handler: SpoolDrainHandler;
+  private batchHandler: BatchDrainHandler | null;
 
   constructor(spoolDir?: string, customHandler?: SpoolDrainHandler, options: SpoolOptions = {}) {
     this.spoolDir = resolve(spoolDir || process.env.SPOOL_DIR || './data/spool');
@@ -152,6 +158,10 @@ export class WebhookSpool {
     this.rejectedRetentionDays =
       options.rejectedRetentionDays ?? parseEnvInt('SPOOL_REJECTED_RETENTION_DAYS', 7, 0);
     this.drainBatchSize = options.drainBatchSize ?? 500;
+    this.drainCommitBatchSize =
+      options.drainCommitBatchSize ??
+      parseClampedEnvInt('SPOOL_DRAIN_BATCH_SIZE', DEFAULT_DRAIN_BATCH_SIZE, 1, 500);
+    this.drainBatchMaxBytes = options.drainBatchMaxBytes ?? DEFAULT_DRAIN_BATCH_MAX_BYTES;
     this.countScanCap =
       options.countScanCap ??
       Math.max(Math.max(this.pendingWarnThreshold, this.rejectedWarnThreshold) * 5, 10_000);
@@ -170,7 +180,20 @@ export class WebhookSpool {
       }
     }
 
-    this.handler = customHandler ?? ((env) => this.defaultDrainToPostgres(env));
+    if (options.batchHandler) {
+      this.batchHandler = options.batchHandler;
+      this.handler = async (env) => (await options.batchHandler!([env]))[0] ?? 'accepted';
+    } else if (customHandler) {
+      this.batchHandler = null;
+      this.handler = customHandler;
+    } else {
+      this.batchHandler = (envelopes) =>
+        drainEnvelopeBatchToPostgres(envelopes, {
+          logPrefix: 'hookrelay-spool',
+          rateLimiter: this.rateLimiter,
+        });
+      this.handler = (env) => this.defaultDrainToPostgres(env);
+    }
   }
 
   setRateLimiter(rateLimiter: EndpointRateLimiter): void {
@@ -222,7 +245,8 @@ export class WebhookSpool {
     const eventId = input.eventId || nanoid();
     const receivedAt = new Date().toISOString();
     const sha256 = createHash('sha256').update(input.rawBody).digest('hex');
-    const workspaceSlug = (input.workspaceSlug || 'default').trim().toLowerCase();
+    const rawWs = (input.workspaceSlug || 'default').trim();
+    const workspaceSlug = /^ws_/i.test(rawWs) ? rawWs : rawWs.toLowerCase();
 
     const envelope: SpoolEnvelope = {
       version: 1,
@@ -446,14 +470,63 @@ export class WebhookSpool {
       }
 
       let dbFailed = false;
+      let batchItems: Array<{ file: string; fullPath: string; envelope: SpoolEnvelope }> = [];
+      let batchBytes = 0;
+
+      const flushSpoolBatch = async (): Promise<boolean> => {
+        if (batchItems.length === 0) return true;
+        const current = batchItems;
+        batchItems = [];
+        batchBytes = 0;
+        try {
+          const outcomes: DrainOutcome[] = this.batchHandler
+            ? await this.batchHandler(current.map((item) => item.envelope))
+            : await (async () => {
+                const out: DrainOutcome[] = [];
+                for (const item of current) {
+                  out.push(await this.handler(item.envelope));
+                }
+                return out;
+              })();
+
+          for (let j = 0; j < current.length; j++) {
+            const item = current[j];
+            const outcome = outcomes[j] ?? 'accepted';
+            if (outcome === 'rejected') {
+              this.moveToRejected(item.fullPath, item.file);
+              rejected++;
+              this.rejectedTotal++;
+            } else {
+              unlinkSync(item.fullPath);
+              drained++;
+              this.drainedTotal++;
+            }
+            this.pendingCount = Math.max(0, this.pendingCount - 1);
+          }
+          this.consecutiveFailures = 0;
+          this.lastDrainError = null;
+          this.lastDrainAt = new Date().toISOString();
+          return true;
+        } catch (dbErr) {
+          // PostgreSQL down or transient failure: KEEP files on disk and retry!
+          dbFailed = true;
+          this.consecutiveFailures++;
+          this.lastDrainError = (dbErr as Error).message;
+          this.scheduleRetry();
+          return false;
+        }
+      };
+
       for (let i = 0; i < files.length; i++) {
         if (this.stopRequested) break;
         const file = files[i];
         const fullPath = join(this.pendingDir, file);
         let envelope: SpoolEnvelope;
+        let rawBytes = 0;
 
         try {
           const raw = readFileSync(fullPath, 'utf8');
+          rawBytes = Buffer.byteLength(raw, 'utf8');
           envelope = JSON.parse(raw) as SpoolEnvelope;
           const bodyBuf = Buffer.from(envelope.body_base64, 'base64');
           const actualSha = createHash('sha256').update(bodyBuf).digest('hex');
@@ -461,7 +534,11 @@ export class WebhookSpool {
             throw new Error('Checksum mismatch while draining spool file');
           }
         } catch (corruptErr) {
-          // Move corrupted file aside so it doesn't block valid events
+          // Flush valid items ahead of corrupted file first to keep ordering clean
+          if (batchItems.length > 0) {
+            const ok = await flushSpoolBatch();
+            if (!ok) break;
+          }
           this.moveToRejected(fullPath, file);
           rejected++;
           this.rejectedTotal++;
@@ -470,29 +547,21 @@ export class WebhookSpool {
           continue;
         }
 
-        try {
-          const outcome = await this.handler(envelope);
-          if (outcome === 'rejected') {
-            this.moveToRejected(fullPath, file);
-            rejected++;
-            this.rejectedTotal++;
-          } else {
-            unlinkSync(fullPath);
-            drained++;
-            this.drainedTotal++;
-          }
-          this.pendingCount = Math.max(0, this.pendingCount - 1);
-          this.consecutiveFailures = 0;
-          this.lastDrainError = null;
-          this.lastDrainAt = new Date().toISOString();
-        } catch (dbErr) {
-          // PostgreSQL down or transient failure: KEEP file on disk and retry!
-          dbFailed = true;
-          this.consecutiveFailures++;
-          this.lastDrainError = (dbErr as Error).message;
-          this.scheduleRetry();
-          break;
+        batchItems.push({ file, fullPath, envelope });
+        batchBytes += rawBytes;
+
+        if (
+          !this.batchHandler ||
+          batchItems.length >= this.drainCommitBatchSize ||
+          batchBytes >= this.drainBatchMaxBytes
+        ) {
+          const ok = await flushSpoolBatch();
+          if (!ok) break;
         }
+      }
+
+      if (!dbFailed && batchItems.length > 0) {
+        await flushSpoolBatch();
       }
 
       if (!hasMore && !dbFailed && !this.stopRequested) {
@@ -789,136 +858,12 @@ export class WebhookSpool {
     }
   }
 
-  private async defaultDrainToPostgres(envelope: SpoolEnvelope): Promise<'accepted' | 'rejected'> {
-    const db = getPool();
-    const rawBody = Buffer.from(envelope.body_base64, 'base64');
-    const workspaceSlug = (envelope.workspace_slug || 'default').trim().toLowerCase();
-
-    const wsRes = await db.query<{ id: string; slug: string }>(
-      'SELECT id, slug FROM workspaces WHERE slug = $1 OR id = $1 LIMIT 1',
-      [workspaceSlug],
-    );
-    const workspace = wsRes.rows[0];
-    if (!workspace) {
-      return 'rejected';
-    }
-
-    const sourceRes = await db.query<Source>(
-      'SELECT * FROM sources WHERE workspace_id = $1 AND name = $2 AND active = 1',
-      [workspace.id, envelope.source_name],
-    );
-    const source = sourceRes.rows[0];
-    if (!source) {
-      return 'rejected';
-    }
-    if (envelope.headers['x-hookrelay-http-method'] === 'GET' && Number(source.allow_get) !== 1) {
-      return 'rejected';
-    }
-
-    if (source.rate_limit_count && source.rate_limit_window_sec && this.rateLimiter) {
-      const rl = await this.rateLimiter.consume(
-        `source:${source.id}`,
-        source.rate_limit_count,
-        source.rate_limit_window_sec,
-      );
-      if (!rl.allowed) {
-        metrics.recordEventRateLimited(envelope.source_name);
-        return 'rejected';
-      }
-    }
-
-    const { parsed: parsedBody } = parseBodyEventType(rawBody);
-
-    let signatureValid: boolean | null = null;
-    if (source.signing_secret) {
-      const provider = getProvider(source.provider);
-      signatureValid = provider.verify(source.signing_secret, envelope.headers, rawBody);
-      if (!signatureValid) {
-        metrics.recordEventInvalidSignature(envelope.source_name);
-        return 'rejected';
-      }
-    }
-
-    let eventType: string | null = null;
-    try {
-      const provider = getProvider(source.provider);
-      eventType = provider.extractEventType(envelope.headers, parsedBody ?? rawBody.toString('utf8'));
-    } catch {
-      // Optional
-    }
-
-    const contentType = envelope.headers['content-type'] ?? null;
-    let deliveryCount = 0;
-
-    const inserted = await withTransaction(async (client) => {
-      const evInsert = await client.query(
-        `INSERT INTO events (id, workspace_id, source_id, event_type, headers, body, query, content_type, signature_valid, auth_token_valid, received_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz)
-         ON CONFLICT (id) DO NOTHING
-         RETURNING id`,
-        [
-          envelope.event_id,
-          workspace.id,
-          source.id,
-          eventType,
-          JSON.stringify(envelope.headers),
-          rawBody.toString('utf8'),
-          envelope.query ?? '',
-          contentType,
-          signatureValid === null ? null : signatureValid ? 1 : 0,
-          envelope.auth_token_valid ? 1 : 0,
-          envelope.received_at,
-        ],
-      );
-
-      // Idempotent guard: already committed in a previous drain attempt
-      if ((evInsert.rowCount ?? 0) === 0) {
-        return false;
-      }
-
-      const routes = await loadSourceRoutes(client, workspace.id, source.id);
-      const deliveryIds = await dispatchEventDeliveries(client, {
-        eventId: envelope.event_id,
-        routes,
-        receivedAt: envelope.received_at,
-        workspace: { id: workspace.id, slug: workspace.slug },
-        source: { id: source.id, name: source.name, provider: source.provider },
-        eventType,
-        headers: envelope.headers,
-        body: rawBody.toString('utf8'),
-        query: envelope.query ?? '',
-        signatureValid,
-        authTokenValid: envelope.auth_token_valid,
-        contentType,
-      });
-      deliveryCount = deliveryIds.length;
-
-      if (deliveryCount > 0) {
-        await client.query("SELECT pg_notify('hookrelay_queue_wake', $1)", [envelope.event_id]);
-      }
-      return true;
+  private async defaultDrainToPostgres(envelope: SpoolEnvelope): Promise<DrainOutcome> {
+    const [outcome] = await drainEnvelopeBatchToPostgres([envelope], {
+      logPrefix: 'hookrelay-spool',
+      rateLimiter: this.rateLimiter,
     });
-
-    if (inserted) {
-      metrics.recordEventReceived(envelope.source_name);
-      if (deliveryCount > 0) {
-        deliveryEvents.emit('queue:wake');
-      }
-      broadcastSSE('event:new', {
-        id: envelope.event_id,
-        workspace_id: workspace.id,
-        workspace_slug: workspace.slug,
-        source_id: source.id,
-        source_name: source.name,
-        source_provider: source.provider,
-        event_type: eventType,
-        delivery_count: deliveryCount,
-        received_at: envelope.received_at,
-      });
-      await notifyDashboardEventNew(db, workspace.slug);
-    }
-
-    return 'accepted';
+    return outcome ?? 'accepted';
   }
 
   getStatus(): SpoolStatus {

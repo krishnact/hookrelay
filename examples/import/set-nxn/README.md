@@ -24,11 +24,11 @@ An `order.created` event on `set-nxn-orders` matches all three routers, so the s
 ## Try it
 
 ```bash
-curl -X POST http://127.0.0.1:9090/webhook/set-nxn-orders \
+curl -X POST http://127.0.0.1:9090/webhook/default/default/set-nxn-orders \
   -H "content-type: application/json" \
   -d "{\"type\":\"order.created\",\"id\":\"ord_nxn\"}"
 
-curl -X POST http://127.0.0.1:9090/webhook/set-nxn-refunds \
+curl -X POST http://127.0.0.1:9090/webhook/default/default/set-nxn-refunds \
   -H "content-type: application/json" \
   -d "{\"type\":\"refund.created\",\"id\":\"rf_1\"}"
 ```

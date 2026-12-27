@@ -111,7 +111,9 @@ describe('Per-endpoint initial delivery delay (#10)', () => {
     const worker = new DeliveryWorker(baseConfig, undefined, 'worker-delay-test');
     await worker.dispatchQueue(baseConfig.delivery);
 
-    const claimSql = String(mockQuery.mock.calls[0][0]);
+    const claimCall = mockQuery.mock.calls.find(([sql]) => String(sql).includes('CROSS JOIN LATERAL'));
+    expect(claimCall).toBeTruthy();
+    const claimSql = String(claimCall![0]);
     expect(claimSql).toContain(firstEligibleDueSql('d', '$1::timestamptz'));
     expect(claimSql).toContain(retryBackoffDueSql('d', '$1::timestamptz'));
     expect(claimSql).toContain('(d.first_eligible_at IS NULL OR d.first_eligible_at <= $1::timestamptz)');

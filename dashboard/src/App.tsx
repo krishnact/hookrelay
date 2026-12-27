@@ -18,9 +18,12 @@ import { RouterForm } from './components/RouterForm.tsx';
 import { Playground } from './components/Playground.tsx';
 import { CronJobs } from './components/CronJobs.tsx';
 import { Diagnostics } from './components/Diagnostics.tsx';
-import { RetrySettings } from './components/RetrySettings.tsx';
+import { SettingsPage } from './components/SettingsPage.tsx';
+import { PlatformSettings } from './components/PlatformSettings.tsx';
+import { SiteAdminConsole } from './components/SiteAdminConsole.tsx';
 import { Analytics } from './components/Analytics.tsx';
 import { LoginPage } from './components/LoginPage.tsx';
+import { InviteAcceptPage } from './components/InviteAcceptPage.tsx';
 import type { AuthUserInfo } from './components/AccountSettings.tsx';
 import type { WorkspaceSummary } from './components/WorkspaceSettings.tsx';
 import {
@@ -35,7 +38,9 @@ import {
   parseLocation,
   type DiagnosticsTab,
   type PageId,
+  type PlatformTab,
   type SettingsTab,
+  type SiteAdminTab,
 } from './utils/router.ts';
 import {
   loadTimeRange,
@@ -124,9 +129,17 @@ const PAGE_META: Record<string, { title: string; subtitle: string }> = {
     title: 'Analytics',
     subtitle: 'Ingestion volume, top sources, and event type breakdown for the selected time range',
   },
-  retry: {
+  settings: {
     title: 'Settings',
-    subtitle: 'Retry backoff, worker concurrency, circuit breaker, and PostgreSQL 19 retention',
+    subtitle: 'Active organization, workspaces, backups, account, and instance info',
+  },
+  platform: {
+    title: 'Platform Settings',
+    subtitle: 'Global retry backoff, worker concurrency, runtime limits, Kafka reply, retention, transform sandbox, SMTP, and SSO',
+  },
+  'site-admin': {
+    title: 'Site Admin',
+    subtitle: 'Manage organizations, common pool sources, global users, and cross-organization audit logs',
   },
 };
 
@@ -484,7 +497,15 @@ export default function App() {
   };
 
   const handleSettingsTabChange = (tab: SettingsTab) => {
-    navigate({ page: 'retry', subTab: tab });
+    navigate({ page: 'settings', subTab: tab });
+  };
+
+  const handlePlatformTabChange = (tab: PlatformTab) => {
+    navigate({ page: 'platform', subTab: tab });
+  };
+
+  const handleSiteAdminTabChange = (tab: SiteAdminTab) => {
+    navigate({ page: 'site-admin', subTab: tab });
   };
 
   const handleLoginSuccess = (user: AuthUserInfo) => {
@@ -493,7 +514,7 @@ export default function App() {
     resetEventFilters();
     setPage(1);
     if (user.must_change_password) {
-      navigate({ page: 'retry', subTab: 'account' }, true);
+      navigate({ page: 'settings', subTab: 'account' }, true);
     }
   };
 
@@ -509,6 +530,18 @@ export default function App() {
     resetEventFilters();
     setPage(1);
   };
+
+  const inviteMatch = /^\/invite\/([^/]+)\/?$/.exec(window.location.pathname);
+  if (inviteMatch) {
+    return (
+      <InviteAcceptPage
+        token={decodeURIComponent(inviteMatch[1])}
+        onAccepted={() => {
+          window.location.href = '/';
+        }}
+      />
+    );
+  }
 
   if (!authChecked) {
     return (
@@ -546,8 +579,24 @@ export default function App() {
     <Layout
       currentPage={selectedEventId ? 'events' : currentPage}
       onNavigate={handleNavigate}
-      onOpenAccount={() => navigate({ page: 'retry', subTab: 'account' })}
-      onOpenWorkspaces={() => navigate({ page: 'retry', subTab: 'workspaces' })}
+      onOpenAccount={() => navigate({ page: 'settings', subTab: 'account' })}
+      onOpenWorkspaces={() => navigate({ page: 'settings', subTab: 'workspaces' })}
+      onSwitchOrganization={async (orgId) => {
+        try {
+          await api.switchOrganization(orgId);
+          window.location.href = '/';
+        } catch {
+          // Ignore error; state remains unchanged
+        }
+      }}
+      onStopImpersonation={async () => {
+        try {
+          await api.stopImpersonation();
+          window.location.href = '/';
+        } catch {
+          // Ignore error
+        }
+      }}
       onLogout={handleLogout}
       currentUser={currentUser}
       authEnabled={authEnabled}
@@ -568,7 +617,7 @@ export default function App() {
 
       {!selectedEventId && currentPage === 'events' && (
         <>
-          <StatsCards stats={stats} rangeLabel={timeRangeLabel(timeRange)} />
+          <StatsCards stats={stats} systemStatus={systemStatus} rangeLabel={timeRangeLabel(timeRange)} />
           <EventList
             key={activeWorkspaceSlug}
             events={events}
@@ -577,6 +626,7 @@ export default function App() {
             perPage={eventPageSize}
             sources={sources}
             endpoints={endpoints}
+            showOrganization={Boolean(currentUser?.is_env_admin || currentUser?.is_site_admin_org)}
             initialFilterState={eventFilterState}
             timeRange={timeRange}
             onTimeRangeChange={handleTimeRangeChange}
@@ -615,13 +665,21 @@ export default function App() {
         <SourceForm
           key={`${activeWorkspaceSlug}:${sourceFormKey}`}
           sourceId={sourceFormKey === 'new' ? null : sourceFormKey}
+          organizationDomainId={currentUser?.organization_domain_id}
+          activeWorkspaceSlug={activeWorkspaceSlug}
           onBack={() => navigate({ page: 'sources', subTab: null })}
           onSaved={loadSharedData}
         />
       )}
 
       {!selectedEventId && currentPage === 'tokens' && (
-        <AuthTokens key={activeWorkspaceSlug} sources={sources} onChanged={loadSharedData} />
+        <AuthTokens
+          key={activeWorkspaceSlug}
+          sources={sources}
+          organizationDomainId={currentUser?.organization_domain_id}
+          activeWorkspaceSlug={activeWorkspaceSlug}
+          onChanged={loadSharedData}
+        />
       )}
 
       {!selectedEventId && currentPage === 'routers' && !routerFormKey && (
@@ -680,16 +738,40 @@ export default function App() {
         />
       )}
 
-      {!selectedEventId && currentPage === 'retry' && (
-        <RetrySettings
-          activeTab={(subTab as SettingsTab) || 'retry'}
+      {!selectedEventId && currentPage === 'settings' && (
+        <SettingsPage
+          activeTab={(subTab as SettingsTab) || null}
           onTabChange={handleSettingsTabChange}
           currentUser={currentUser}
           authEnabled={authEnabled}
           activeWorkspaceSlug={activeWorkspaceSlug}
           onWorkspacesChanged={handleWorkspacesChanged}
-          onPasswordChanged={checkAuth}
+          onProfileChanged={checkAuth}
         />
+      )}
+
+      {!selectedEventId && currentPage === 'platform' && (
+        <PlatformSettings
+          activeTab={(subTab as PlatformTab) || 'retry'}
+          onTabChange={handlePlatformTabChange}
+          currentUser={currentUser}
+          authEnabled={authEnabled}
+        />
+      )}
+
+      {!selectedEventId && currentPage === 'site-admin' && (
+        currentUser?.is_site_admin_org ? (
+          <SiteAdminConsole
+            user={currentUser}
+            activeTab={(subTab as SiteAdminTab) || 'organizations'}
+            onTabChange={handleSiteAdminTabChange}
+            onImpersonationChanged={checkAuth}
+          />
+        ) : (
+          <div className="banner banner-error">
+            <span>Site Admin is restricted to the Site Admin organization.</span>
+          </div>
+        )
       )}
 
       {!selectedEventId && currentPage === 'stats' && (

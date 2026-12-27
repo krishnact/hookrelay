@@ -19,7 +19,7 @@ Minimal working set: one source, one router, and one endpoint. Import all three 
 ## Try it
 
 ```bash
-curl -X POST http://127.0.0.1:9090/webhook/set-basic-inbox \
+curl -X POST http://127.0.0.1:9090/webhook/default/default/set-basic-inbox \
   -H "content-type: application/json" \
   -d "{\"type\":\"demo.ping\",\"ok\":true}"
 ```

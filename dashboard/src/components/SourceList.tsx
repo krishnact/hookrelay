@@ -34,7 +34,13 @@ export interface SourceItem {
   endpoint_count: number;
   event_count: number;
   auth_token_count?: number;
+  organization_id?: string;
+  organization_slug?: string;
+  organization_domain_id?: string;
+  workspace_id?: string;
+  workspace_slug?: string;
   webhook_path: string;
+  scoped_webhook_path?: string;
 }
 
 interface SourceListProps {

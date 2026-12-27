@@ -45,7 +45,7 @@ Open the hookrelay Dashboard (e.g. `http://localhost:9090`) and complete these t
 
 1. Go to **Routing & Automation → Sources**.
 2. In the **New Source** panel on the right:
-   - **Source Name:** `test` *(creates `POST /webhook/test`)*
+   - **Source Name:** `test` *(creates `POST /webhook/<domain_id>/default/test`, e.g. `/webhook/default/default/test`)*
    - **Provider:** `Generic (HMAC-SHA256)`
    - **Signing Secret:** Leave blank *(the load tester uses Bearer token auth rather than HMAC signatures)*
    - **Rate Limit Count / Window:** Leave blank for unlimited during stress tests
@@ -78,7 +78,7 @@ Matches `--header "Authorization: Bearer YOUR_TOKEN"` in `test1.sh`:
    - **Source:** Select `test`
    - **Event Filter:** Leave blank *(deliver all events)*
    - **Rate Limit Count / Window:** Leave blank for unlimited
-   - **Max In-Flight Requests (Per Receiver):** **Raise this for high-throughput tests!** By default hookrelay caps each receiver at **`5`** concurrent in-flight requests (`default_max_in_flight`) so one slow endpoint can't starve others. Set this to e.g. **`50`** or **`200`** (matching your worker `concurrency` in **Settings → Worker**).
+   - **Max In-Flight Requests (Per Receiver):** **Raise this for high-throughput tests!** By default hookrelay caps each receiver at **`5`** concurrent in-flight requests (`default_max_in_flight`) so one slow endpoint can't starve others. Set this to e.g. **`50`** or **`200`** (matching your worker `concurrency` in **Platform Settings → Worker & Circuit**).
    - **Batch Size / Batch Window:** Leave blank! *(The load tester checks for top-level `_loadtest` on each callback; batching wraps payloads inside `events: [...]` and will count them as `Unmatched`.)*
    - **Payload Transform:** Leave blank (or preserve `payload._loadtest` if you add a transform).
 3. Click **Add Endpoint**.
@@ -102,7 +102,7 @@ bash test1.sh
 ```bash
 python3 webhook_loadtest.py \
   --template payload.json.j2 \
-  --endpoint http://127.0.0.1:9090/webhook/test \
+  --endpoint http://127.0.0.1:9090/webhook/default/default/test \
   --header "Authorization: Bearer YOUR_TOKEN" \
   --receive-port 8080 \
   --receive-path /readTest \
@@ -117,7 +117,7 @@ python3 webhook_loadtest.py \
 ```powershell
 python webhook_loadtest.py `
   --template payload.json.j2 `
-  --endpoint http://127.0.0.1:9090/webhook/test `
+  --endpoint http://127.0.0.1:9090/webhook/default/default/test `
   --header "Authorization: Bearer YOUR_TOKEN" `
   --receive-port 8080 `
   --receive-path /readTest `
@@ -132,7 +132,7 @@ python webhook_loadtest.py `
 ```bash
 python3 webhook_loadtest.py \
   --template payload.json.j2 \
-  --endpoint http://127.0.0.1:9090/webhook/test \
+  --endpoint http://127.0.0.1:9090/webhook/default/default/test \
   --header "Authorization: Bearer YOUR_TOKEN" \
   --receive-port 8080 \
   --receive-path /readTest \
@@ -177,7 +177,7 @@ While running in an interactive terminal:
 | `Duplicates` | Sequence IDs delivered more than once |
 | `Unmatched` | Callbacks missing/mismatched `_loadtest` metadata (e.g., from an old run or wrapped/transformed body) |
 | `Delivery delay` | End-to-end latency from generator send time to callback arrival (`avg`, `p50`, `p95`, `p99`, `max`) |
-| `Gateway HTTP response` | Time until hookrelay responds to `POST /webhook/:source` headers (`202 Accepted`) |
+| `Gateway HTTP response` | Time until hookrelay responds to `POST /webhook/:domain_id/:workspace/:source` headers (`202 Accepted`) |
 
 ---
 
@@ -186,7 +186,7 @@ While running in an interactive terminal:
 | Flag | Default | Description |
 |---|---|---|
 | `-t`, `--template` | *(required)* | Jinja2 JSON template file |
-| `-e`, `--endpoint` | *(required)* | hookrelay HTTP(S) `POST /webhook/:source` URL |
+| `-e`, `--endpoint` | *(required)* | hookrelay HTTP(S) `POST /webhook/:domain_id/:workspace/:source` URL |
 | `-H`, `--header` | `[]` | Repeatable `'Name: Value'` header |
 | `--headers-file` | *(none)* | Path to JSON file of outgoing headers (string values) |
 | `--listen-host` | `0.0.0.0` | Interface for the built-in callback receiver |
@@ -230,13 +230,13 @@ Available Jinja2 variables and helpers:
 
 - **Gateway accepts fast (`202`), but `Receiving` is stuck at low RPS:**
   - Raise **Max In-Flight Requests (Per Receiver)** on the `test` endpoint (default is `5`).
-  - Raise **Settings → Worker → Parallel Concurrency** (default `25`) and/or scale worker pods (`docker compose up -d --scale worker=4`).
+  - Raise **Platform Settings → Worker & Circuit → Parallel Concurrency** (default `25`) and/or scale worker pods (`docker compose up -d --scale worker=4`).
   - Ensure **Rate Limit** on the endpoint is blank.
 - **High `Unmatched` count:**
   - Make sure **Batch Size / Batch Window** are blank on the endpoint.
   - If using a **Payload Transform**, preserve `payload._loadtest`.
   - Stop any previous test still draining to the same port/path.
-- **HTTP `401` errors on `POST /webhook/test`:**
+- **HTTP `401` errors on `POST /webhook/default/default/test`:**
   - Verify the token in `--header "Authorization: Bearer ..."` matches an **Enabled**, non-expired token assigned to source `test` in **Auth Tokens**.
 - **Endpoints show `circuit open` or `Timeout`:**
   - Confirm the callback URL (`http://<host>:8080/readTest`) is reachable from the hookrelay **worker** container/machine (not just your browser).

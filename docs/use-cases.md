@@ -24,7 +24,7 @@ sequenceDiagram
 
   C->>X: POST request
   X->>X: Start waiting for a reply
-  X->>H: POST /webhook/:source
+  X->>H: POST /webhook/:domain_id/:workspace/:source
   H-->>X: 202 with event_id
   H->>E: Deliver payload
   E-->>H: HTTP response
@@ -35,7 +35,7 @@ sequenceDiagram
 
 ### Setup
 
-1. Configure Kafka reply publishing in **Settings → Kafka reply**, or set `HOOKRELAY_KAFKA_BROKERS` as the starting default. Use **Test connection** before relying on the first reply.
+1. Configure Kafka reply publishing in **Platform Settings → Kafka Reply**, or set `HOOKRELAY_KAFKA_BROKERS` as the starting default. Use **Test connection** before relying on the first reply.
 2. Create a source for App X and one endpoint for the HTTP service that should answer the call.
 3. Set `kafka_reply_topic` on that endpoint. App X can give each endpoint its own topic to segment traffic, or point several endpoints at the same topic.
 4. Keep retries low for this path, typically `max_retries` of 1 or 2, and set App X’s caller timeout a little longer than those attempts plus the endpoint timeout.
@@ -45,7 +45,7 @@ sequenceDiagram
 
 1. Receive the caller’s POST.
 2. Register a waiter, or already be consuming Kafka, before sending anything to HookRelay. A fast destination can finish before a late consumer starts.
-3. POST the payload to `/webhook/:source` or `/webhook/:workspace/:source`.
+3. POST the payload to `/webhook/:domain_id/:workspace/:source` (e.g. `/webhook/default/default/app-x`).
 4. Read `event_id` from the `202 Accepted` body.
 5. Wait on the reply topic. Match `event_id`. If several endpoints share a topic, also match `endpoint_id`.
 6. Return the destination `response_status` and `response_body` to the caller. If the reply `status` is `dead`, return a failure.
@@ -63,7 +63,7 @@ See [Kafka reply publishing](./event-brokers.md#kafka-reply-publishing) for the 
 A performance marketing partner can only call a tracking URL. The conversion arrives as:
 
 ```http
-GET /webhook/conversions?click_id=demo_42&event=sale
+GET /webhook/default/default/conversions?click_id=demo_42&event=sale
 ```
 
 Enable GET on the source. HookRelay stores the original query string and can deliver a bodyless GET to a tracking endpoint that expects those same parameters. A second POST destination can receive a JSON workflow in n8n or an internal app.

@@ -118,6 +118,12 @@ export interface EventEndpointSummary {
 export interface EventWithSource extends WebhookEvent {
   source_name: string;
   source_provider: string;
+  organization_id?: string;
+  organization_slug?: string;
+  organization_name?: string;
+  organization_domain_id?: string;
+  workspace_id?: string;
+  workspace_slug?: string;
   delivery_count: number;
   success_count: number;
   failed_count: number;
@@ -234,6 +240,8 @@ export interface DatabaseConfig {
   pool_size: number;
 }
 
+export type AttemptBodyStorageMode = 'full' | 'failed_only' | 'truncated' | 'none';
+
 export interface DeliveryConfig {
   poll_interval: number;
   concurrency: number;
@@ -246,6 +254,10 @@ export interface DeliveryConfig {
   retry_backoff_multiplier: number;
   circuit_failure_threshold: number;
   circuit_cooldown_ms: number;
+  attempt_body_storage_mode?: AttemptBodyStorageMode;
+  attempt_success_body_limit?: number;
+  attempt_failure_body_limit?: number;
+  attempt_store_request_body_on_success?: boolean;
 }
 
 export interface LoggingRotateConfig {
@@ -293,6 +305,7 @@ export interface PaginatedResponse<T> {
   page: number;
   per_page: number;
   total_pages: number;
+  next_cursor?: string | null;
 }
 
 export interface PaginationQuery {

@@ -103,7 +103,7 @@ WHERE e.received_at < NOW() - INTERVAL '90 minutes'
 
 ## Retry Strategy & Circuit Breaker
 
-hookrelay uses **exponential backoff with jitter** (all parameters configurable in **Operations → Settings** or YAML):
+hookrelay uses **exponential backoff with jitter** (all parameters configurable in **Administration → Platform Settings** or YAML):
 
 ```mermaid
 flowchart LR
@@ -142,10 +142,11 @@ After exceeding `default_max_retries` (default `8`), deliveries move to the **de
 | `hookrelay.config.yml` mount error (`Is a directory`) | Only happens if you uncommented the optional YAML mount in `docker-compose.yml` before creating the file. Remove the directory (`rm -rf hookrelay.config.yml`) and copy `examples/hookrelay.config.example.yml`, or keep the mount commented out. |
 | PostgreSQL 19 fails to start with mount errors | Mount `${DATA_DIR}/postgres:/var/lib/postgresql` (PG 19 requires mounting `/var/lib/postgresql`, **not** `/var/lib/postgresql/data`). |
 | `Both HOOKRELAY_USERNAME and HOOKRELAY_PASSWORD must be set` | Set both env vars, or leave both blank to disable Basic Auth. |
-| `401 Unauthorized` on `POST /webhook/:source` | Source has 1+ assigned tokens in **Auth Tokens**. Pass an enabled, non-expired token via `Authorization: Bearer`, `X-API-Key`, or `X-HookRelay-Token`. |
+| `401 Unauthorized` on `POST /webhook/:domain_id/:workspace/:source` | Source has 1+ assigned tokens in **Auth Tokens**. Pass an enabled, non-expired token via `Authorization: Bearer`, `X-API-Key`, or `X-HookRelay-Token`. |
+| Event accepted (`202`) but missing from Events list | Check `docker compose logs ingest` for `Rejected event` warnings (logs exact reason: `workspace not found`, `source not found or inactive`, `GET not allowed`, `rate limited`, or `invalid signature`). |
 | Events stuck in `pending` with 0 deliveries | Open **Operations → Diagnostics**: check `Active Worker Pods`, disabled endpoint (`active = 0`), circuit-open, `In-flight cap`, or deferred timer. Click **Wake Worker** or **Release Deferred**. |
 | Deliveries show **Transform Failed** | The router or endpoint transform threw. Fix the script, then click **Reprocess Transform Failed**. Original timestamps are kept. To skip a broken transform instead, set the failure policy to passthrough. |
-| One slow receiver delays healthy receivers | Lower **Max In-Flight Requests** on the slow endpoint (or lower `default_max_in_flight` in **Settings → Worker**). |
+| One slow receiver delays healthy receivers | Lower **Max In-Flight Requests** on the slow endpoint (or lower `default_max_in_flight` in **Platform Settings → Worker & Circuit**). |
 | `spool.pending_files` growing | PostgreSQL is unreachable or in maintenance. Events are **safe on disk**; check **Diagnostics → Workers & Spool** `last_drain_error` and restore PG connectivity. |
 | Rate limiter shows `Redis offline` or `/readyz` returns `503` | Redis is required. Verify `REDIS_URL` / `redis.url` and Redis health. Rate limiting and the routing cache stop until Redis recovers. |
 | Remote worker fails with `too many clients already` | Lower `database.pool_size` per worker or raise PostgreSQL `max_connections`. |

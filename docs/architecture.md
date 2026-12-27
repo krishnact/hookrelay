@@ -33,7 +33,7 @@ flowchart TB
     Dest["Destination endpoints"]
   end
 
-  Providers["Webhook providers"] -->|"POST /webhook/:source"| Proxy
+  Providers["Webhook providers"] -->|"POST /webhook/:domain_id/:workspace/:source"| Proxy
   Operators["Operators"] -->|"HTTPS UI and API"| Proxy
   Proxy -->|"webhook requests"| API
   Proxy -->|"webhook requests"| Ingest
@@ -104,11 +104,12 @@ Webhook intake on this process uses the disk spool. Dashboard and `/api` traffic
 
 ### Isolated ingest process
 
-Isolated ingest is a smaller Fastify server that only accepts webhooks. It exists so dashboard queries, backups, and cron work cannot stall `POST /webhook/:source`. `src/ingest-main.ts` verifies tokens and signatures, writes each payload to a segmented write-ahead log, and returns `202 Accepted` after the disk write is verified. It then drains the WAL into PostgreSQL and creates deliveries.
+Isolated ingest is a smaller Fastify server that only accepts webhooks. It exists so dashboard queries, backups, and cron work cannot stall `POST /webhook/:domain_id/:workspace/:source`. `src/ingest-main.ts` resolves the uniform 3-segment target (`src/ingestion/resolve-target.ts`), verifies tokens (keyed by internal `workspace_id`) and signatures, writes each payload to a segmented write-ahead log, and returns `202 Accepted` after the disk write is verified. It then drains the WAL into PostgreSQL (logging explicit warnings for any rejected event) and creates deliveries.
 
 | Concern | Main files |
 |---|---|
 | Ingest process | `src/ingest-main.ts` |
+| Target resolver | `src/ingestion/resolve-target.ts` |
 | Segmented WAL | `src/ingestion/wal.ts` |
 | Header and event-type parsing | `src/ingestion/parser.ts` |
 | Cached source tokens | `src/ingestion/token-cache.ts`, `src/auth-tokens.ts` |
@@ -119,7 +120,7 @@ Do not share one WAL directory across ingest nodes. Each ingest process needs it
 
 ### Webhook intake on the API process
 
-When ingest is not split out, the API process accepts webhooks itself. `src/ingestion/routes.ts` handles `/webhook/:source` and `/webhook/:workspace/:source`. `src/ingestion/spool.ts` writes each payload to disk, verifies the SHA-256, returns `202 Accepted`, and later drains pending files into PostgreSQL.
+When ingest is not split out, the API process accepts webhooks itself. `src/ingestion/routes.ts` handles the single uniform route `/webhook/:domain_id/:workspace/:source` (including common pool `/webhook/pool/default/:source`). `src/ingestion/spool.ts` writes each payload to disk, verifies the SHA-256, returns `202 Accepted`, and later drains pending files into PostgreSQL.
 
 | Concern | Main files |
 |---|---|
@@ -178,7 +179,7 @@ The dashboard is a React 19 single-page app. The API serves `dashboard/dist` aft
 | Timeline, input, transform, attempts | `EventTimeline.tsx`, `EventInputDetails.tsx`, `EventTransformationDetails.tsx`, `EventAttemptsDetails.tsx` |
 | Sources, routers, endpoints | `SourceList.tsx`, `RouterList.tsx`, `EndpointList.tsx` and their form components |
 | Cron, analytics, diagnostics | `CronJobs.tsx`, `Analytics.tsx`, `Diagnostics.tsx` |
-| Users, SSO, tokens, settings | `UserManagement.tsx`, `OidcProvidersSettings.tsx`, `AuthTokens.tsx`, and the settings components |
+| Settings, Platform & Site Admin | `SettingsPage.tsx`, `OrganizationSettings.tsx`, `PlatformSettings.tsx`, `SiteAdminConsole.tsx`, `UserManagement.tsx`, `OidcProvidersSettings.tsx`, `AuthTokens.tsx` |
 
 ### PostgreSQL
 
@@ -189,7 +190,7 @@ PostgreSQL is the system of record. `src/db/connection.ts` opens the pool, appli
 | Routing | `workspaces`, `sources`, `routers`, `router_sources`, `router_endpoints`, `endpoints` |
 | Traffic | `events`, `deliveries`, `delivery_attempts`, `router_dedupe_keys` |
 | Operations | `settings`, `cron_jobs`, `cron_runs`, `worker_heartbeats`, `kafka_reply_outbox` |
-| Access | `users`, `user_sessions`, `user_workspaces`, `oidc_providers`, `user_identities`, `auth_tokens`, `source_auth_tokens` |
+| Access | `organizations`, `users`, `user_sessions`, `organization_memberships`, `organization_invitations`, `organization_pool_subscriptions`, `audit_logs`, `oidc_providers`, `user_identities`, `auth_tokens`, `source_auth_tokens` |
 
 SQL cron jobs use a separate role, `hookrelay_cron`, created by `src/db/cron-role.ts`. That role can delete only from `events`.
 
@@ -216,7 +217,7 @@ sequenceDiagram
   participant W as Worker
   participant E as Endpoint
 
-  P->>I: POST /webhook/:source
+  P->>I: POST /webhook/:domain_id/:workspace/:source
   I->>I: Check token, signature, drain mode
   I->>D: Write and verify payload
   I-->>P: 202 Accepted
@@ -230,7 +231,7 @@ sequenceDiagram
 
 ### Intake
 
-1. The request hits `/webhook/:source` or `/webhook/:workspace/:source`. On the API process this is `src/ingestion/routes.ts`. On isolated ingest this is `src/ingest-main.ts`.
+1. The request hits `/webhook/:domain_id/:workspace/:source` (or `/webhook/pool/default/:source` for common pool sources). On the API process this is `src/ingestion/routes.ts`. On isolated ingest this is `src/ingest-main.ts`. Target lookup happens in `src/ingestion/resolve-target.ts`.
 2. Linked source tokens and provider signatures are checked in `src/auth-tokens.ts` and `src/providers/`.
 3. The payload is written to disk and verified: `src/ingestion/spool.ts` on the API process, `src/ingestion/wal.ts` on isolated ingest.
 4. The caller receives `202 Accepted`.
@@ -283,7 +284,7 @@ stateDiagram-v2
 | `dead` | Retries are exhausted, or an operator aborted the delivery |
 | `transform_failed` | A transform threw and the failure policy parked the payload |
 
-Each HTTP try is stored as a delivery attempt with request and response snapshots. If the endpoint has `kafka_reply_topic` and Kafka reply publishing is enabled in Settings or by `HOOKRELAY_KAFKA_BROKERS`, the worker publishes the final `success` or `dead` response to that topic, keyed by `event_id`.
+Each HTTP try is stored as a delivery attempt with request and response snapshots. If the endpoint has `kafka_reply_topic` and Kafka reply publishing is enabled in **Platform Settings → Kafka Reply** or by `HOOKRELAY_KAFKA_BROKERS`, the worker publishes the final `success` or `dead` response to that topic, keyed by `event_id`.
 
 ---
 

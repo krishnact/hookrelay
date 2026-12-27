@@ -16,7 +16,7 @@ pipeline:
 
 output:
   http_client:
-    url: ${HOOKRELAY_INGEST_URL:http://ingest:9092/webhook/kafka-orders}
+    url: ${HOOKRELAY_INGEST_URL:http://ingest:9092/webhook/default/default/kafka-orders}
     verb: POST
     headers:
       Content-Type: application/json
