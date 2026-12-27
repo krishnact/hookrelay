@@ -211,6 +211,28 @@ SITE_ADMIN_PASSWORD="NewPassword123!" docker compose exec -T hookrelay \
 
 ---
 
+### Deleting an Organization (CLI)
+
+Use [`scripts/delete-org.mjs`](../scripts/delete-org.mjs) to permanently delete an organization and cascade its workspaces, memberships, invitations, sources, routers, endpoints, and events. It refuses to delete `org_site_admin` or `org_default`, and leaves users who belong only to that organization intact:
+
+```bash
+# Interactive mode (lists deletable organizations with counts and asks to confirm)
+npm run org:delete
+docker compose exec hookrelay node scripts/delete-org.mjs
+
+# Select by slug, domain_id, or ID (prompts to type slug or domain_id to confirm)
+docker compose exec hookrelay node scripts/delete-org.mjs --slug acme
+docker compose exec hookrelay node scripts/delete-org.mjs --domain-id obyw
+docker compose exec hookrelay node scripts/delete-org.mjs --id org_abc123
+
+# Non-interactive (skip confirmation prompt)
+docker compose exec -T hookrelay node scripts/delete-org.mjs --slug acme --yes
+```
+
+> If HookRelay is currently running, restart it (or wait for cache expiry) after deleting via CLI so cached routing state is cleared. You can also delete via the API (`DELETE /api/admin/organizations/:id`) as a Site Admin `super_admin`.
+
+---
+
 ## Members & Invitations (SMTP + Copyable Links)
 
 - Organization admins manage teammates under **Settings → Organization → Members / Invitations**.

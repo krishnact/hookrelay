@@ -318,6 +318,11 @@ hookrelay init
 node scripts/reset-password.mjs --username <name> [--password <pass>] [--unlock] [--must-change]
 # Inside Docker Compose:
 docker compose exec hookrelay node scripts/reset-password.mjs --username <name>
+
+# Delete an organization and its cascaded resources (protects org_site_admin & org_default)
+node scripts/delete-org.mjs [--slug <slug> | --domain-id <id> | --id <org_id>] [--yes]
+# Inside Docker Compose:
+docker compose exec hookrelay node scripts/delete-org.mjs --slug <slug>
 ```
 
 ---
