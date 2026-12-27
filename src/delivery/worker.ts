@@ -14,7 +14,12 @@ import { deliveryExcludedByDecisions } from './router-dispatch.js';
 import { buildDeliveryContext, renderHeadersTemplate } from './templates.js';
 import { appendRawQueryToUrl } from './query-params.js';
 import { deliverHttp } from './http-client.js';
-import { recordDeliveryAttempt, recordDeliveryAttemptsBatch, type DeliveryAttemptRecord } from './attempt-log.js';
+import {
+  recordDeliveryAttempt,
+  recordDeliveryAttemptsBatch,
+  resolveAttemptBodyStoragePolicy,
+  type DeliveryAttemptRecord,
+} from './attempt-log.js';
 import {
   drainKafkaReplyOutbox,
   enqueueKafkaReply,
@@ -1420,7 +1425,11 @@ export class DeliveryWorker {
       });
     }
 
-    await recordDeliveryAttemptsBatch(this.db, attemptRecords);
+    await recordDeliveryAttemptsBatch(
+      this.db,
+      attemptRecords,
+      resolveAttemptBodyStoragePolicy(this.getEffectiveSettingsSync()),
+    );
 
     if (updatedRows.length > 0) {
       await this.db.query("SELECT pg_notify('hookrelay_delivery_update', $1)", [updatedRows[0].d.id]).catch(() => {});
@@ -1755,21 +1764,25 @@ export class DeliveryWorker {
       return;
     }
     const durationMs = performance.now() - deliveryStart;
-    await recordDeliveryAttempt(this.db, {
-      deliveryId: d.id,
-      attempt: attempts,
-      status: statusCode !== null && statusCode >= 200 && statusCode < 300 ? 'success' : 'failed',
-      requestMethod: httpMethod,
-      requestUrl: targetUrl,
-      requestHeaders,
-      requestBody: outgoingBody,
-      responseStatus: statusCode,
-      responseHeaders,
-      responseBody,
-      error: errorMsg,
-      durationMs,
-      attemptedAt: completedAt,
-    });
+    await recordDeliveryAttempt(
+      this.db,
+      {
+        deliveryId: d.id,
+        attempt: attempts,
+        status: statusCode !== null && statusCode >= 200 && statusCode < 300 ? 'success' : 'failed',
+        requestMethod: httpMethod,
+        requestUrl: targetUrl,
+        requestHeaders,
+        requestBody: outgoingBody,
+        responseStatus: statusCode,
+        responseHeaders,
+        responseBody,
+        error: errorMsg,
+        durationMs,
+        attemptedAt: completedAt,
+      },
+      resolveAttemptBodyStoragePolicy(this.getEffectiveSettingsSync()),
+    );
     metrics.recordDelivery(status, durationMs);
 
     deliveryEvents.emit('delivery:update', {

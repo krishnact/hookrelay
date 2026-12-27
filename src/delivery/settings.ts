@@ -1,10 +1,31 @@
 import { EventEmitter } from 'node:events';
 import type { Pool } from 'pg';
 import { deliverySettingsSchema } from '../config/schema.js';
-import type { DeliveryConfig } from '../types/index.js';
+import type { AttemptBodyStorageMode, DeliveryConfig } from '../types/index.js';
 
 export const DELIVERY_SETTINGS_KEY = 'delivery_settings';
 export const settingsEvents = new EventEmitter();
+
+function parseEnvStorageMode(): AttemptBodyStorageMode {
+  const raw = (process.env.ATTEMPT_BODY_STORAGE_MODE ?? '').trim().toLowerCase();
+  if (raw === 'failed_only' || raw === 'truncated' || raw === 'none') return raw;
+  return 'full';
+}
+
+function parseEnvBoundedInt(name: string, fallback: number, min: number, max: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(min, Math.min(max, parsed));
+}
+
+function parseEnvBool(name: string, fallback: boolean): boolean {
+  const raw = (process.env[name] ?? '').trim().toLowerCase();
+  if (raw === 'false' || raw === '0' || raw === 'no') return false;
+  if (raw === 'true' || raw === '1' || raw === 'yes') return true;
+  return fallback;
+}
 
 export const DEFAULT_DELIVERY_SETTINGS: DeliveryConfig = {
   poll_interval: 1000,
@@ -18,6 +39,10 @@ export const DEFAULT_DELIVERY_SETTINGS: DeliveryConfig = {
   retry_backoff_multiplier: 2,
   circuit_failure_threshold: 5,
   circuit_cooldown_ms: 60000,
+  attempt_body_storage_mode: parseEnvStorageMode(),
+  attempt_success_body_limit: parseEnvBoundedInt('ATTEMPT_SUCCESS_BODY_LIMIT', 4096, 0, 1_000_000),
+  attempt_failure_body_limit: parseEnvBoundedInt('ATTEMPT_FAILURE_BODY_LIMIT', 1_000_000, 0, 1_000_000),
+  attempt_store_request_body_on_success: parseEnvBool('ATTEMPT_STORE_REQUEST_BODY_ON_SUCCESS', true),
 };
 
 export interface DeliverySettingsState {

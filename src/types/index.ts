@@ -240,6 +240,8 @@ export interface DatabaseConfig {
   pool_size: number;
 }
 
+export type AttemptBodyStorageMode = 'full' | 'failed_only' | 'truncated' | 'none';
+
 export interface DeliveryConfig {
   poll_interval: number;
   concurrency: number;
@@ -252,6 +254,10 @@ export interface DeliveryConfig {
   retry_backoff_multiplier: number;
   circuit_failure_threshold: number;
   circuit_cooldown_ms: number;
+  attempt_body_storage_mode?: AttemptBodyStorageMode;
+  attempt_success_body_limit?: number;
+  attempt_failure_body_limit?: number;
+  attempt_store_request_body_on_success?: boolean;
 }
 
 export interface LoggingRotateConfig {

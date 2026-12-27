@@ -21,6 +21,10 @@ interface DeliverySettings {
   retry_backoff_multiplier: number;
   circuit_failure_threshold: number;
   circuit_cooldown_ms: number;
+  attempt_body_storage_mode?: 'full' | 'failed_only' | 'truncated' | 'none';
+  attempt_success_body_limit?: number;
+  attempt_failure_body_limit?: number;
+  attempt_store_request_body_on_success?: boolean;
 }
 
 interface SettingsStateResponse {
@@ -616,6 +620,69 @@ export function PlatformSettings({
                     <span className="setting-unit">{formatDuration(form.circuit_cooldown_ms)}</span>
                   </div>
                   <input id="circuit-cooldown" type="number" className="input mono" disabled={!canWrite} min={1000} max={3600000} step={1000} value={form.circuit_cooldown_ms} onChange={(e) => updateField('circuit_cooldown_ms', e.target.value)} required />
+                </div>
+              </div>
+
+              <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '16px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div>
+                  <h3 style={{ fontSize: '13.5px', fontWeight: 600, margin: 0 }}>Delivery Attempt Body Storage</h3>
+                  <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: '2px 0 0' }}>
+                    Reduce PostgreSQL WAL and disk growth by omitting or truncating request/response bodies on successful 2xx attempts.
+                  </p>
+                </div>
+                <div className="form-grid-2" style={{ gap: '18px' }}>
+                  <div className="field">
+                    <label htmlFor="attempt-body-mode" className="field-label">Storage Mode</label>
+                    <select
+                      id="attempt-body-mode"
+                      className="input"
+                      disabled={!canWrite}
+                      value={form.attempt_body_storage_mode ?? 'full'}
+                      onChange={(e) => setForm({ ...form, attempt_body_storage_mode: e.target.value as any })}
+                    >
+                      <option value="full">Full (up to 1 MB for all attempts)</option>
+                      <option value="failed_only">Failed only (cap/omit 2xx bodies)</option>
+                      <option value="truncated">Truncated (cap both 2xx and failed)</option>
+                      <option value="none">None (never store attempt bodies)</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="attempt-success-limit" className="field-label">2xx Body Limit (chars)</label>
+                    <input
+                      id="attempt-success-limit"
+                      type="number"
+                      className="input mono"
+                      disabled={!canWrite || (form.attempt_body_storage_mode ?? 'full') === 'full' || form.attempt_body_storage_mode === 'none'}
+                      min={0}
+                      max={1000000}
+                      value={form.attempt_success_body_limit ?? 4096}
+                      onChange={(e) => updateField('attempt_success_body_limit', e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="attempt-failure-limit" className="field-label">Failed Body Limit (chars)</label>
+                    <input
+                      id="attempt-failure-limit"
+                      type="number"
+                      className="input mono"
+                      disabled={!canWrite || form.attempt_body_storage_mode === 'none'}
+                      min={0}
+                      max={1000000}
+                      value={form.attempt_failure_body_limit ?? 1000000}
+                      onChange={(e) => updateField('attempt_failure_body_limit', e.target.value)}
+                    />
+                  </div>
+                  <div className="field" style={{ justifyContent: 'flex-end' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', cursor: canWrite ? 'pointer' : 'default' }}>
+                      <input
+                        type="checkbox"
+                        disabled={!canWrite || form.attempt_body_storage_mode === 'none'}
+                        checked={form.attempt_store_request_body_on_success ?? true}
+                        onChange={(e) => setForm({ ...form, attempt_store_request_body_on_success: e.target.checked })}
+                      />
+                      Store request body on 2xx success
+                    </label>
+                  </div>
                 </div>
               </div>
             </div>

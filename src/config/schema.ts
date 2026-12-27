@@ -82,6 +82,10 @@ export const deliverySettingsBaseSchema = z.object({
   retry_backoff_multiplier: z.number().min(1).max(10).default(2),
   circuit_failure_threshold: z.number().int().min(1).max(100).default(5),
   circuit_cooldown_ms: z.number().int().min(1000).max(3600000).default(60000),
+  attempt_body_storage_mode: z.enum(['full', 'failed_only', 'truncated', 'none']).default('full').optional(),
+  attempt_success_body_limit: z.number().int().min(0).max(1_000_000).default(4096).optional(),
+  attempt_failure_body_limit: z.number().int().min(0).max(1_000_000).default(1_000_000).optional(),
+  attempt_store_request_body_on_success: z.boolean().default(true).optional(),
 });
 
 export const deliverySettingsSchema = deliverySettingsBaseSchema.refine(
