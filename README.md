@@ -100,7 +100,7 @@ Actual numbers vary with payload size, receiver latency, TLS overhead, database 
 
 ## Quick Start
 
-### Docker Compose (recommended)
+### 1. Start with Docker Compose (recommended)
 
 ```bash
 git clone https://github.com/krishnact/hookrelay.git
@@ -110,13 +110,52 @@ cd hookrelay
 sh scripts/init-env.sh           # Linux / macOS
 # .\scripts\init-env.ps1         # Windows (PowerShell)
 
-# Set SERVER_BIND_IP in .env to your LAN, VPN, or Tailscale IP
+# Optional: uncomment in .env to auto-create sample orgs, users, sources, routers & endpoints:
+#   HOOKRELAY_SEED_SAMPLE_ORGS=true
+#   HOOKRELAY_SAMPLE_PASSWORD=ChangeMe123!
+
 docker compose up -d
 ```
 
 Open `http://127.0.0.1:9090` and sign in with `HOOKRELAY_USERNAME` and `HOOKRELAY_PASSWORD` from `.env`.
 
-To send a counted test pass after the stack is up:
+### 2. Create a Site Admin and an Organization
+
+If you want to create your own Site Admin user or Organization interactively (no sample data needed):
+
+```bash
+# Create or reset a user in the Site Admin organization (super_admin | admin | support)
+docker compose exec hookrelay node scripts/set-site-admin.mjs
+
+# Create a new Organization (random 4-letter domain_id) + its Admin user
+docker compose exec hookrelay node scripts/create-org-admin.mjs
+```
+
+Both scripts prompt interactively for any omitted options (email is used as the username by default). See [Multi-organization & common pool](./docs/multi-organization.md) for non-interactive flags.
+
+### 3. Try the seeded sample organizations (optional)
+
+When `HOOKRELAY_SEED_SAMPLE_ORGS=true` is set (disable in production), startup idempotently seeds:
+
+| Organization | `domain_id` | Sample users (password: `HOOKRELAY_SAMPLE_PASSWORD` or `ChangeMe123!`) | Sample sources / endpoints |
+|---|---|---|---|
+| **Site Admin** | `pool` | `siteadmin` (`admin`), `support` (`support`) | Common pool source `orders-pool` |
+| **Acme Corp** | `acme` | `acme_admin` (`admin`), `acme_op` (`operator`) | Source `stripe`, workspaces `default` & `billing`, endpoints `acme-orders` & `acme-billing` |
+| **Beta Labs** | `beta` | `beta_admin` (`admin`) | Source `stripe`, endpoint `beta-orders` |
+
+Send a signed test event through the common pool to watch it fan out to both `acme-orders` and `acme-billing`:
+
+```bash
+BODY='{"event_type":"order.created","order_id":"ord_1001","total":42}'
+SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "whsec_sample_orders_pool" | awk '{print $2}')
+
+curl -X POST "http://127.0.0.1:9092/webhook/pool/default/orders-pool?domain_id=acme" \
+  -H "Content-Type: application/json" \
+  -H "x-webhook-signature: $SIG" \
+  -d "$BODY"
+```
+
+Or run a counted load-test pass after the stack is up:
 
 ```bash
 bash examples/exampleTest/run-docker.sh --prepare --set set-basic --duration 20 --rate 2
@@ -132,8 +171,15 @@ npm --prefix dashboard ci && npm --prefix dashboard run build
 
 export DATABASE_URL="postgres://hookrelay:your-password@127.0.0.1:5432/hookrelay"
 export REDIS_URL="redis://127.0.0.1:6379"
+export HOOKRELAY_SEED_SAMPLE_ORGS=true   # optional: seed sample orgs, users & endpoints
+
 node dist/index.js init
 node dist/index.js start
+
+# Or run the interactive helpers directly:
+npm run site-admin:set
+npm run org:create-admin
+npm run seed:sample
 ```
 
 ---
