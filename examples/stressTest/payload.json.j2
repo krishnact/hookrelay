@@ -1,4 +1,5 @@
 {
+  "event_type": "stresstest",
   "event": {{ choice(["lead_created", "lead_updated", "quote_requested"]) | tojson }},
   "event_id": {{ uuid4() | tojson }},
   "sequence": {{ seq }},

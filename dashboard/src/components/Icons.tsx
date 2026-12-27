@@ -386,3 +386,13 @@ export function SlidersIcon(props: IconProps) {
     </IconBase>
   );
 }
+
+/** Pipeline re-run icon (dashed ring + play triangle), distinct from RefreshIcon. */
+export function ReprocessIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <circle cx="12" cy="12" r="9" strokeDasharray="3.2 2.8" />
+      <polygon points="10 8.5 16 12 10 15.5 10 8.5" fill="currentColor" stroke="none" />
+    </IconBase>
+  );
+}

@@ -11,6 +11,7 @@ import {
   CopyIcon,
   PauseIcon,
   RefreshIcon,
+  ReprocessIcon,
   SearchIcon,
   TrashIcon,
   XIcon,
@@ -875,7 +876,7 @@ export function EventList({
             onClick={() => handleReprocessTransformFailed('all')}
             disabled={busy}
           >
-            <RefreshIcon size={15} />
+            <ReprocessIcon size={15} />
           </button>
           <span className="badge badge-neutral mono">{total.toLocaleString()} total</span>
         </div>
@@ -1090,6 +1091,7 @@ export function EventList({
               onClick={() => handleReprocessTransformFailed('selected')}
               disabled={busy}
             >
+              <ReprocessIcon size={12} />
               Reprocess Transform Failed
             </button>
             <button
