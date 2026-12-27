@@ -188,7 +188,7 @@ export function Layout({
           </button>
         </div>
 
-        {currentUser?.memberships && currentUser.memberships.length > 1 && onSwitchOrganization && !currentUser.impersonation?.active && (
+        {currentUser && (currentUser.organization_name || currentUser.organization_slug || currentUser.organization_domain_id) && (
           <div style={{ padding: '0 12px 8px 12px' }}>
             <span
               style={{
@@ -203,19 +203,59 @@ export function Layout({
             >
               Organization
             </span>
-            <select
-              aria-label="Active organization"
-              className="input"
-              value={currentUser.organization_id || ''}
-              onChange={(e) => onSwitchOrganization(e.target.value)}
-              style={{ width: '100%', padding: '6px 8px', fontSize: '12.5px', fontWeight: 500 }}
-            >
-              {currentUser.memberships.map((m) => (
-                <option key={m.organization_id} value={m.organization_id}>
-                  {m.organization_name} ({m.role})
-                </option>
-              ))}
-            </select>
+            {currentUser.memberships && currentUser.memberships.length > 1 && onSwitchOrganization && !currentUser.impersonation?.active ? (
+              <select
+                aria-label="Active organization"
+                className="input"
+                value={currentUser.organization_id || ''}
+                onChange={(e) => onSwitchOrganization(e.target.value)}
+                style={{ width: '100%', padding: '6px 8px', fontSize: '12.5px', fontWeight: 500 }}
+              >
+                {currentUser.memberships.map((m) => (
+                  <option key={m.organization_id} value={m.organization_id}>
+                    {m.organization_name} ({m.role})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <div
+                aria-label="Active organization"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '6px',
+                  padding: '6px 8px',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  color: 'var(--text-primary)',
+                  background: 'var(--surface-raised, rgba(255, 255, 255, 0.03))',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: '6px',
+                  minWidth: 0,
+                }}
+              >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {currentUser.organization_name || currentUser.organization_slug || currentUser.organization_domain_id}
+                </span>
+                {currentUser.organization_domain_id && (
+                  <code
+                    className="mono"
+                    title="Organization domain ID"
+                    style={{
+                      fontSize: '10.5px',
+                      color: 'var(--text-muted)',
+                      background: 'var(--hover-bg-muted)',
+                      padding: '1px 5px',
+                      borderRadius: '4px',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {currentUser.organization_domain_id}
+                  </code>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -462,6 +502,20 @@ export function Layout({
             </div>
           </div>
           <div className="topbar-actions">
+            {currentUser && (currentUser.organization_name || currentUser.organization_domain_id) && (
+              <span
+                className="badge badge-neutral"
+                title={`Active Organization${currentUser.organization_domain_id ? ` (${currentUser.organization_domain_id})` : ''}`}
+                style={{ maxWidth: '220px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+              >
+                <span>{currentUser.organization_name || currentUser.organization_slug}</span>
+                {currentUser.organization_domain_id ? (
+                  <code className="mono" style={{ opacity: 0.75, marginLeft: '4px' }}>
+                    {currentUser.organization_domain_id}
+                  </code>
+                ) : null}
+              </span>
+            )}
             {timeRange && onTimeRangeChange && (
               <TimeRangePicker value={timeRange} onChange={onTimeRangeChange} />
             )}
