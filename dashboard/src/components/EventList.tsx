@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react';
 import { api } from '../api/client.ts';
 import { copyToClipboard } from '../utils/clipboard.ts';
 import { StatusBadge } from './StatusBadge.tsx';
@@ -31,6 +31,58 @@ interface PayloadRule {
   path: string;
   op: PayloadOp;
   value?: string;
+}
+
+const EVENT_TABLE_WIDTHS_STORAGE_KEY = 'hookrelay.eventTable.columnWidths.v1';
+
+type EventColumnKey = 'route' | 'eventType' | 'sig' | 'delivery' | 'attempt' | 'duration' | 'received';
+
+const EVENT_COLUMN_META: Record<EventColumnKey, { label: string; defaultWidth: number | null; minWidth: number }> = {
+  route: { label: 'Source → Endpoint', defaultWidth: null, minWidth: 140 },
+  eventType: { label: 'Event Type', defaultWidth: 100, minWidth: 72 },
+  sig: { label: 'Signature', defaultWidth: 36, minWidth: 36 },
+  delivery: { label: 'Delivery', defaultWidth: 120, minWidth: 72 },
+  attempt: { label: 'Attempt', defaultWidth: 120, minWidth: 72 },
+  duration: { label: 'Duration', defaultWidth: 80, minWidth: 64 },
+  received: { label: 'Received', defaultWidth: 158, minWidth: 96 },
+};
+
+const MAX_COLUMN_WIDTH = 1200;
+
+function clampColumnWidth(key: EventColumnKey, value: number): number {
+  const min = EVENT_COLUMN_META[key].minWidth;
+  return Math.max(min, Math.min(MAX_COLUMN_WIDTH, Math.round(value)));
+}
+
+function loadSavedColumnWidths(): Partial<Record<EventColumnKey, number>> {
+  try {
+    const raw = window.localStorage.getItem(EVENT_TABLE_WIDTHS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Partial<Record<EventColumnKey, number>> = {};
+    for (const key of Object.keys(EVENT_COLUMN_META) as EventColumnKey[]) {
+      const value = parsed[key];
+      if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+        out[key] = clampColumnWidth(key, value);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveColumnWidths(widths: Partial<Record<EventColumnKey, number>>): void {
+  try {
+    if (Object.keys(widths).length === 0) {
+      window.localStorage.removeItem(EVENT_TABLE_WIDTHS_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(EVENT_TABLE_WIDTHS_STORAGE_KEY, JSON.stringify(widths));
+    }
+  } catch {
+    // Ignore storage quota or privacy errors
+  }
 }
 
 const PAYLOAD_OPS: { id: PayloadOp; label: string }[] = [
@@ -248,6 +300,112 @@ export function EventList({
     filtersExpanded,
     onFilterStateChange,
   ]);
+
+  const [colWidths, setColWidths] = useState<Partial<Record<EventColumnKey, number>>>(() => loadSavedColumnWidths());
+  const [resizingCol, setResizingCol] = useState<EventColumnKey | null>(null);
+  const colWidthsRef = useRef(colWidths);
+  colWidthsRef.current = colWidths;
+  const activeResizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      activeResizeCleanupRef.current?.();
+    };
+  }, []);
+
+  const getColumnWidth = (key: EventColumnKey): number | null => {
+    return colWidths[key] ?? EVENT_COLUMN_META[key].defaultWidth;
+  };
+
+  const hasCustomColWidths = Object.keys(colWidths).length > 0;
+
+  const minTableWidth =
+    36 +
+    40 +
+    (colWidths.route ?? EVENT_COLUMN_META.route.minWidth) +
+    (getColumnWidth('eventType') ?? 100) +
+    (getColumnWidth('sig') ?? 36) +
+    (getColumnWidth('delivery') ?? 120) +
+    (getColumnWidth('attempt') ?? 120) +
+    (getColumnWidth('duration') ?? 80) +
+    (getColumnWidth('received') ?? 158);
+
+  const resetColumnWidth = (key: EventColumnKey) => {
+    setColWidths((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      saveColumnWidths(next);
+      return next;
+    });
+  };
+
+  const resetAllColumnWidths = () => {
+    setColWidths({});
+    saveColumnWidths({});
+  };
+
+  const startColumnResize = (key: EventColumnKey, event: ReactPointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    activeResizeCleanupRef.current?.();
+
+    const th = event.currentTarget.parentElement;
+    const measuredWidth = th ? th.getBoundingClientRect().width : (EVENT_COLUMN_META[key].defaultWidth ?? 200);
+    const startWidth = colWidthsRef.current[key] ?? measuredWidth;
+    const startX = event.clientX;
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    setResizingCol(key);
+
+    let latestWidth = clampColumnWidth(key, startWidth);
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const delta = moveEvent.clientX - startX;
+      latestWidth = clampColumnWidth(key, startWidth + delta);
+      setColWidths((prev) => ({ ...prev, [key]: latestWidth }));
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      setResizingCol(null);
+      activeResizeCleanupRef.current = null;
+    };
+
+    const onPointerUp = () => {
+      cleanup();
+      setColWidths((prev) => {
+        const next = { ...prev, [key]: latestWidth };
+        saveColumnWidths(next);
+        return next;
+      });
+    };
+
+    activeResizeCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+  };
+
+  const renderResizeHandle = (key: EventColumnKey) => (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={`Resize ${EVENT_COLUMN_META[key].label} column`}
+      title="Drag to resize · Double-click to reset"
+      className={`col-resize-handle${resizingCol === key ? ' is-resizing' : ''}`}
+      onPointerDown={(e) => startColumnResize(key, e)}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        resetColumnWidth(key);
+      }}
+    />
+  );
 
   useEffect(() => {
     if (!filterEffectMountedRef.current) {
@@ -1072,21 +1230,37 @@ export function EventList({
           >
             Last
           </button>
+          {hasCustomColWidths ? (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              title="Reset event table column widths to defaults"
+              onClick={resetAllColumnWidths}
+            >
+              Reset columns
+            </button>
+          ) : null}
         </div>
       </div>
 
       <div className="table-wrap">
-        <table className="data-table event-log-table">
+        <table
+          className={`data-table event-log-table${resizingCol ? ' is-resizing-columns' : ''}`}
+          style={{
+            minWidth: hasCustomColWidths ? `${minTableWidth}px` : undefined,
+            width: hasCustomColWidths && colWidths.route !== undefined ? `${minTableWidth}px` : '100%',
+          }}
+        >
           <colgroup>
             <col style={{ width: '36px' }} />
             <col style={{ width: '40px' }} />
-            <col />
-            <col style={{ width: '100px' }} />
-            <col style={{ width: '36px' }} />
-            <col style={{ width: '120px' }} />
-            <col style={{ width: '120px' }} />
-            <col style={{ width: '80px' }} />
-            <col style={{ width: '158px' }} />
+            <col style={getColumnWidth('route') !== null ? { width: `${getColumnWidth('route')}px` } : undefined} />
+            <col style={{ width: `${getColumnWidth('eventType')}px` }} />
+            <col style={{ width: `${getColumnWidth('sig')}px` }} />
+            <col style={{ width: `${getColumnWidth('delivery')}px` }} />
+            <col style={{ width: `${getColumnWidth('attempt')}px` }} />
+            <col style={{ width: `${getColumnWidth('duration')}px` }} />
+            <col style={{ width: `${getColumnWidth('received')}px` }} />
           </colgroup>
           <thead>
             <tr>
@@ -1101,14 +1275,35 @@ export function EventList({
                   style={{ cursor: 'pointer', accentColor: 'var(--accent-color)' }}
                 />
               </th>
-              <th style={{ width: '44px' }} aria-label="Copy event ID" />
-              <th>Source → Endpoint</th>
-              <th>Event Type</th>
-              <th title="Signature" aria-label="Signature" style={{ width: '36px', textAlign: 'center' }}>Sig</th>
-              <th>Delivery</th>
-              <th>Attempt</th>
-              <th>Duration</th>
-              <th style={{ textAlign: 'right' }}>Received</th>
+              <th style={{ width: '40px' }} aria-label="Copy event ID" />
+              <th className="resizable-th">
+                <span>Source → Endpoint</span>
+                {renderResizeHandle('route')}
+              </th>
+              <th className="resizable-th">
+                <span>Event Type</span>
+                {renderResizeHandle('eventType')}
+              </th>
+              <th className="resizable-th" title="Signature" aria-label="Signature" style={{ textAlign: 'center' }}>
+                <span>Sig</span>
+                {renderResizeHandle('sig')}
+              </th>
+              <th className="resizable-th">
+                <span>Delivery</span>
+                {renderResizeHandle('delivery')}
+              </th>
+              <th className="resizable-th">
+                <span>Attempt</span>
+                {renderResizeHandle('attempt')}
+              </th>
+              <th className="resizable-th">
+                <span>Duration</span>
+                {renderResizeHandle('duration')}
+              </th>
+              <th className="resizable-th" style={{ textAlign: 'right' }}>
+                <span>Received</span>
+                {renderResizeHandle('received')}
+              </th>
             </tr>
           </thead>
           <tbody>
