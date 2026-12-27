@@ -13,6 +13,7 @@ import { broadcastSSE, notifyDashboardEventNew } from '../api/sse.js';
 import { metrics } from '../metrics.js';
 import { getL1CacheEntry, setL1CacheEntry } from '../cache.js';
 import { redisKeyPrefix, tryGetRedis } from '../redis.js';
+import { notifyQueueWake } from '../wake-coalescer.js';
 
 export type DrainOutcome = 'accepted' | 'rejected';
 export type BatchDrainHandler = (envelopes: SpoolEnvelope[]) => Promise<DrainOutcome[]>;
@@ -403,7 +404,7 @@ async function insertAndDispatchBatch(
     }
 
     if (totalDeliveries > 0) {
-      await client.query("SELECT pg_notify('hookrelay_queue_wake', $1)", [lastWakeEventId]);
+      await notifyQueueWake(client, lastWakeEventId);
     }
     return { inserted, totalDeliveries };
   });

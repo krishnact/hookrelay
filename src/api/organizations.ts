@@ -7,6 +7,7 @@ import { recordRequestAudit } from '../audit.js';
 import {
   countRoleInOrganization,
   getOrganizationByIdOrSlug,
+  invalidateUserMembershipCache,
   isValidRoleForOrganization,
   showImpersonationToOrganizations,
   type Organization,
@@ -202,6 +203,7 @@ export const organizationRoutes: FastifyPluginAsync = async (fastify) => {
          WHERE organization_id = $2 AND user_id = $3`,
         [parsed.data.role, org.id, request.params.userId],
       );
+      await invalidateUserMembershipCache(request.params.userId);
       await recordRequestAudit(db, request, {
         action: 'member.role_change',
         targetOrganizationId: org.id,
@@ -245,6 +247,7 @@ export const organizationRoutes: FastifyPluginAsync = async (fastify) => {
         'DELETE FROM organization_memberships WHERE organization_id = $1 AND user_id = $2',
         [org.id, request.params.userId],
       );
+      await invalidateUserMembershipCache(request.params.userId);
       // Clear active sessions pointing at this org (and any impersonations if removed from site_admin).
       await db.query(
         `UPDATE user_sessions

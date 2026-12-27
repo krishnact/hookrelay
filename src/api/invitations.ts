@@ -14,6 +14,7 @@ import {
   validatePassword,
 } from '../auth.js';
 import { writeAuditLog } from '../audit.js';
+import { invalidateUserMembershipCache } from '../organizations.js';
 
 const acceptInvitationSchema = z.object({
   username: z.string().trim().min(3).max(200).optional(),
@@ -213,6 +214,7 @@ export const invitationPublicRoutes: FastifyPluginAsync = async (fastify) => {
        ON CONFLICT (organization_id, user_id) DO UPDATE SET role = EXCLUDED.role, updated_at = NOW()`,
       [invite.organization_id, userId, invite.role],
     );
+    await invalidateUserMembershipCache(userId);
 
     await writeAuditLog(db, {
       actorUserId: userId,

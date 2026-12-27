@@ -20,6 +20,7 @@ import {
   verifyOidcTx,
   type OidcProviderRow,
 } from '../oidc.js';
+import { invalidateUserMembershipCache } from '../organizations.js';
 
 const SLUG_REGEX = /^[a-z0-9][a-z0-9-]{1,39}$/;
 
@@ -253,6 +254,7 @@ export const oidcPublicRoutes: FastifyPluginAsync = async (fastify) => {
              WHERE user_id = $2 AND organization_id = 'org_default'`,
             [mappedRole === 'admin' ? 'admin' : 'operator', userId],
           );
+          await invalidateUserMembershipCache(userId);
         } else {
           await db.query(
             `UPDATE users
@@ -298,6 +300,7 @@ export const oidcPublicRoutes: FastifyPluginAsync = async (fastify) => {
            ON CONFLICT (organization_id, user_id) DO NOTHING`,
           [userId, mappedRole === 'admin' ? 'admin' : 'operator'],
         );
+        await invalidateUserMembershipCache(userId);
         await db.query(
           `INSERT INTO user_identities (id, user_id, provider_id, subject, email)
            VALUES ($1, $2, $3, $4, $5)`,

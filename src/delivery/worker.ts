@@ -28,6 +28,9 @@ import {
 } from './kafka-reply-settings.js';
 import { metrics } from '../metrics.js';
 import { firstEligibleDueSql } from './delay.js';
+import { tryGetRedis } from '../redis.js';
+import { wakeChannelName } from '../wake-coalescer.js';
+import type { Redis } from 'ioredis';
 
 export const deliveryEvents = new EventEmitter();
 
@@ -56,6 +59,7 @@ export class DeliveryWorker {
   private intervalId: NodeJS.Timeout | null = null;
   private heartbeatIntervalId: NodeJS.Timeout | null = null;
   private listenClient: Client | null = null;
+  private redisWakeSub: Redis | null = null;
   private immediateScheduled = false;
   private immediateId: NodeJS.Immediate | null = null;
   private batchFlushTimerId: NodeJS.Timeout | null = null;
@@ -269,6 +273,30 @@ export class DeliveryWorker {
     }
   }
 
+  private async startRedisWakeSubscriber(): Promise<void> {
+    if (!this.isStarted) return;
+    const redis = tryGetRedis();
+    if (!redis || typeof redis.duplicate !== 'function') return;
+    try {
+      const sub = redis.duplicate();
+      const channel = wakeChannelName();
+      sub.on('message', (msgChannel: string) => {
+        if (msgChannel === channel) {
+          this.wake();
+        }
+      });
+      sub.on('error', (err: Error) => {
+        console.warn(`[hookrelay-worker:${this.workerId}] Redis wake subscriber error: ${err.message}`);
+      });
+      await sub.subscribe(channel);
+      this.redisWakeSub = sub;
+    } catch (err) {
+      console.warn(
+        `[hookrelay-worker:${this.workerId}] Could not subscribe to Redis wake channel; relying on PG LISTEN/poll: ${(err as Error).message}`,
+      );
+    }
+  }
+
   async start(): Promise<void> {
     if (this.isStarted) return;
     this.isStarted = true;
@@ -283,6 +311,7 @@ export class DeliveryWorker {
     await startKafkaReplyPublisher();
     this.schedulePoll(initial.poll_interval);
     await this.startPgListener();
+    await this.startRedisWakeSubscriber();
     await this.reportHeartbeat();
     this.heartbeatIntervalId = setInterval(() => {
       void this.reportHeartbeat();
@@ -386,6 +415,13 @@ export class DeliveryWorker {
       const c = this.listenClient;
       this.listenClient = null;
       await c.end().catch(() => {});
+    }
+    if (this.redisWakeSub) {
+      const sub = this.redisWakeSub;
+      this.redisWakeSub = null;
+      await sub.quit().catch(() => {
+        sub.disconnect();
+      });
     }
   }
 

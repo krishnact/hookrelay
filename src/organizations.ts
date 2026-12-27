@@ -1,5 +1,7 @@
 import { customAlphabet } from 'nanoid';
 import type { Pool, PoolClient } from 'pg';
+import { cachedFetch, clearL1ByPrefix } from './cache.js';
+import { redisKeyPrefix, tryGetRedis } from './redis.js';
 
 const generateShortDomainLetters = customAlphabet('abcdefghijklmnopqrstuvwxyz', 4);
 
@@ -103,6 +105,7 @@ const ORG_CACHE_TTL_MS = 10_000;
 
 export function invalidateOrganizationCache(): void {
   orgCache.clear();
+  clearL1ByPrefix('mem:');
 }
 
 export async function getOrganizationByIdOrSlug(
@@ -147,41 +150,61 @@ export async function getOrganizationByDomainId(
   return res.rows[0] ? serializeOrganization(res.rows[0]) : null;
 }
 
+export async function invalidateUserMembershipCache(userId: string): Promise<void> {
+  clearL1ByPrefix(`mem:${userId}`);
+  const redis = tryGetRedis();
+  if (!redis) return;
+  try {
+    await redis.incr(`${redisKeyPrefix()}:memver:${userId}`);
+  } catch {
+    // Fail open
+  }
+}
+
 export async function getUserOrganizationMemberships(
   db: Queryable,
   userId: string,
 ): Promise<OrganizationMembershipSummary[]> {
-  const res = await db.query<{
-    organization_id: string;
-    organization_slug: string;
-    organization_name: string;
-    organization_domain_id: string;
-    is_site_admin: number;
-    status: string;
-    role: OrganizationRole;
-  }>(
-    `SELECT m.organization_id,
-            o.slug AS organization_slug,
-            o.name AS organization_name,
-            o.domain_id AS organization_domain_id,
-            o.is_site_admin,
-            o.status,
-            m.role
-     FROM organization_memberships m
-     JOIN organizations o ON o.id = m.organization_id
-     WHERE m.user_id = $1
-     ORDER BY o.is_site_admin DESC, o.name ASC`,
-    [userId],
-  );
-  return res.rows.map((row) => ({
-    organization_id: row.organization_id,
-    organization_slug: row.organization_slug,
-    organization_name: row.organization_name,
-    organization_domain_id: row.organization_domain_id,
-    is_site_admin: Number(row.is_site_admin) === 1,
-    status: row.status === 'suspended' ? 'suspended' : 'active',
-    role: row.role,
-  }));
+  return cachedFetch<OrganizationMembershipSummary[]>({
+    l1Key: `mem:${userId}`,
+    l1TtlMs: 5_000,
+    redisVersionScope: `memver:${userId}`,
+    redisKeyForVersion: (v) => `mem:${userId}:${v}`,
+    redisTtlSec: 30,
+    loader: async () => {
+      const res = await db.query<{
+        organization_id: string;
+        organization_slug: string;
+        organization_name: string;
+        organization_domain_id: string;
+        is_site_admin: number;
+        status: string;
+        role: OrganizationRole;
+      }>(
+        `SELECT m.organization_id,
+                o.slug AS organization_slug,
+                o.name AS organization_name,
+                o.domain_id AS organization_domain_id,
+                o.is_site_admin,
+                o.status,
+                m.role
+         FROM organization_memberships m
+         JOIN organizations o ON o.id = m.organization_id
+         WHERE m.user_id = $1
+         ORDER BY o.is_site_admin DESC, o.name ASC`,
+        [userId],
+      );
+      return res.rows.map((row) => ({
+        organization_id: row.organization_id,
+        organization_slug: row.organization_slug,
+        organization_name: row.organization_name,
+        organization_domain_id: row.organization_domain_id,
+        is_site_admin: Number(row.is_site_admin) === 1,
+        status: row.status === 'suspended' ? 'suspended' : 'active',
+        role: row.role,
+      }));
+    },
+  });
 }
 
 export async function assertResourceInOrganization(

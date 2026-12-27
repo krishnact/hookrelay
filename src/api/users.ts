@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import { nanoid } from 'nanoid';
 import { z } from 'zod';
 import { invalidateRouteCache } from '../routing.js';
+import { invalidateUserMembershipCache } from '../organizations.js';
 import {
   hashPassword,
   invalidateUserCountCache,
@@ -128,6 +129,7 @@ export const userRoutes: FastifyPluginAsync = async (fastify) => {
          ON CONFLICT (organization_id, user_id) DO UPDATE SET role = EXCLUDED.role, updated_at = NOW()`,
         [id, parsed.data.role],
       );
+      await invalidateUserMembershipCache(id);
       invalidateUserCountCache();
       return reply.status(201).send({ user: serializeUser({ ...res.rows[0], role: parsed.data.role }, []) });
     } catch (err: any) {
@@ -176,6 +178,7 @@ export const userRoutes: FastifyPluginAsync = async (fastify) => {
          WHERE user_id = $2 AND organization_id = 'org_default'`,
         [parsed.data.role, id],
       );
+      await invalidateUserMembershipCache(id);
     }
 
     if (active === 0) {
