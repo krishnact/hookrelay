@@ -23,6 +23,14 @@ Place these optional directives at the top of any `.js` file (they are stripped 
 | `05-route-decisions.js` | Router only | `include_endpoints`, `delay_ms`, `max_retries`, and `dedupe_key` |
 | `06-random-load-balance.js` | Router only | Splitting deliveries randomly across `router.endpoints` |
 | `07-dynamic-endpoint-url.js` | Router only | Per-event URL override from `x-target-url` header with separate `x-target-authorization` destination auth |
+| `08-block-after-office-hours.js` | Router only | Timezone-aware, DST-safe office-hours gate using `Intl.DateTimeFormat` and `decisions.defer_until` (delivers when next business hour starts) |
+| `09-drop-events-from-yesterday.js` | Router & Endpoint | Dropping stale events from yesterday using **Day.js** (`dayjs().subtract(1, 'day')`, `isSame(..., 'day')`) |
+| `10-sla-deadline-and-expiry.js` | Router & Endpoint | Dropping expired events and stamping SLA deadlines & remaining minutes using **Day.js** (`add`, `diff`, `isBefore`) |
+| `11-normalize-and-redact-pii.js` | Router & Endpoint | Recursive `snake_case` key normalization, PII masking, and string truncation using **Lodash** (`_`) |
+| `12-deduplicate-and-route-by-tier.js` | Router only | Combining `getField()`, `matchField()`, `dedupe_key` / `dedupe_window_ms`, `include_endpoints`, `exclude_endpoints`, `delay_ms`, and `max_retries` |
+| `13-query-params-and-templates.js` | Router & Endpoint | Stripping/adding outbound `query` parameters and interpolating metadata with `renderTemplate()` |
+| `14-canary-rollout.js` | Router only | Sticky percentage-based canary routing using a deterministic FNV-1a hash |
+| `15-format-alert-message.js` | Router & Endpoint | Formatting incoming webhooks into compact alert text using **Lodash** + **Day.js** |
 
 ## Dynamic Endpoints Highlight
 
