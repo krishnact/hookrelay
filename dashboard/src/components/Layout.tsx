@@ -3,6 +3,7 @@ import {
   ActivityIcon,
   AlertTriangleIcon,
   BarChartIcon,
+  ChevronDownIcon,
   ClockIcon,
   KeyIcon,
   PanelLeftIcon,
@@ -130,6 +131,14 @@ export function Layout({
       return false;
     }
   });
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = window.localStorage.getItem('hookrelay.collapsedNavGroups');
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
 
   useEffect(() => {
     try {
@@ -138,6 +147,18 @@ export function Layout({
       // Ignore storage errors
     }
   }, [sidebarCollapsed]);
+
+  const toggleNavGroup = (groupKey: string) => {
+    setCollapsedGroups((prev) => {
+      const next = { ...prev, [groupKey]: !prev[groupKey] };
+      try {
+        window.localStorage.setItem('hookrelay.collapsedNavGroups', JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100dvh' }}>
@@ -325,56 +346,103 @@ export function Layout({
         )}
 
         <nav className="sidebar-nav" aria-label="Primary Navigation">
-          {NAV_GROUPS.map((group) => (
-            <div key={group.label} className="nav-group">
-              <div className="nav-section-label">{group.label}</div>
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                const active = currentPage === item.id;
-                const showAlertDot = item.id === 'diagnostics' && isSystemDown;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onNavigate(item.id)}
-                    className={`nav-btn ${active ? 'nav-btn-active' : ''}`}
-                    aria-current={active ? 'page' : undefined}
-                  >
-                    <Icon size={15} />
-                    <span style={{ flex: 1, textAlign: 'left' }}>{item.label}</span>
-                    {showAlertDot && (
-                      <span
-                        className="badge-dot"
-                        style={{ background: 'var(--error-color)', flexShrink: 0 }}
-                        title="Instance returning HTTP 503"
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          ))}
-          {(!authEnabled || currentUser?.is_site_admin_org) && (
-            <div className="nav-group">
-              <div className="nav-section-label">Administration</div>
-              {ADMIN_NAV_ITEMS.filter((item) => !item.siteAdminOnly || currentUser?.is_site_admin_org).map((item) => {
-                const Icon = item.icon;
-                const active = currentPage === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onNavigate(item.id)}
-                    className={`nav-btn ${active ? 'nav-btn-active' : ''}`}
-                    aria-current={active ? 'page' : undefined}
-                  >
-                    <Icon size={15} />
-                    <span style={{ flex: 1, textAlign: 'left' }}>{item.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          {NAV_GROUPS.map((group) => {
+            const isCollapsed = Boolean(collapsedGroups[group.label]);
+            const hasActiveItem = group.items.some((item) => currentPage === item.id);
+            return (
+              <div key={group.label} className={`nav-group ${isCollapsed ? 'nav-group-collapsed' : ''}`}>
+                <button
+                  type="button"
+                  className="nav-section-toggle"
+                  onClick={() => toggleNavGroup(group.label)}
+                  aria-expanded={!isCollapsed}
+                >
+                  <span className="nav-section-label-text">{group.label}</span>
+                  {isCollapsed && hasActiveItem && (
+                    <span className="nav-section-active-dot" aria-hidden="true" />
+                  )}
+                  <ChevronDownIcon
+                    size={12}
+                    className={`nav-section-chevron ${isCollapsed ? 'nav-section-chevron-collapsed' : ''}`}
+                  />
+                </button>
+                {!isCollapsed && (
+                  <div className="nav-group-items">
+                    {group.items.map((item) => {
+                      const Icon = item.icon;
+                      const active = currentPage === item.id;
+                      const showAlertDot = item.id === 'diagnostics' && isSystemDown;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => onNavigate(item.id)}
+                          className={`nav-btn ${active ? 'nav-btn-active' : ''}`}
+                          aria-current={active ? 'page' : undefined}
+                        >
+                          <Icon size={15} />
+                          <span style={{ flex: 1, textAlign: 'left' }}>{item.label}</span>
+                          {showAlertDot && (
+                            <span
+                              className="badge-dot"
+                              style={{ background: 'var(--error-color)', flexShrink: 0 }}
+                              title="Instance returning HTTP 503"
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {(!authEnabled || currentUser?.is_site_admin_org) && (() => {
+            const adminItems = ADMIN_NAV_ITEMS.filter(
+              (item) => !item.siteAdminOnly || currentUser?.is_site_admin_org,
+            );
+            const isCollapsed = Boolean(collapsedGroups['Administration']);
+            const hasActiveItem = adminItems.some((item) => currentPage === item.id);
+            return (
+              <div className={`nav-group ${isCollapsed ? 'nav-group-collapsed' : ''}`}>
+                <button
+                  type="button"
+                  className="nav-section-toggle"
+                  onClick={() => toggleNavGroup('Administration')}
+                  aria-expanded={!isCollapsed}
+                >
+                  <span className="nav-section-label-text">Administration</span>
+                  {isCollapsed && hasActiveItem && (
+                    <span className="nav-section-active-dot" aria-hidden="true" />
+                  )}
+                  <ChevronDownIcon
+                    size={12}
+                    className={`nav-section-chevron ${isCollapsed ? 'nav-section-chevron-collapsed' : ''}`}
+                  />
+                </button>
+                {!isCollapsed && (
+                  <div className="nav-group-items">
+                    {adminItems.map((item) => {
+                      const Icon = item.icon;
+                      const active = currentPage === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => onNavigate(item.id)}
+                          className={`nav-btn ${active ? 'nav-btn-active' : ''}`}
+                          aria-current={active ? 'page' : undefined}
+                        >
+                          <Icon size={15} />
+                          <span style={{ flex: 1, textAlign: 'left' }}>{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </nav>
 
         <div className="sidebar-status">
@@ -502,7 +570,7 @@ export function Layout({
             </div>
           </div>
           <div className="topbar-actions">
-            {currentUser && (currentUser.organization_name || currentUser.organization_domain_id) && (
+            {sidebarCollapsed && currentUser && (currentUser.organization_name || currentUser.organization_domain_id) && (
               <span
                 className="badge badge-neutral"
                 title={`Active Organization${currentUser.organization_domain_id ? ` (${currentUser.organization_domain_id})` : ''}`}
@@ -536,16 +604,18 @@ export function Layout({
                     : 'Unhealthy (503)'}
               </button>
             )}
-            <span
-              className={`feed-status ${
-                updatesPaused ? 'feed-status-paused' : sseConnected ? 'feed-status-connected' : 'feed-status-offline'
-              }`}
-              aria-label={feedLabel}
-              tabIndex={0}
-            >
-              <span className="feed-status-dot" />
-              <span className="feed-status-tooltip">{feedLabel}</span>
-            </span>
+            {sidebarCollapsed && (
+              <span
+                className={`feed-status ${
+                  updatesPaused ? 'feed-status-paused' : sseConnected ? 'feed-status-connected' : 'feed-status-offline'
+                }`}
+                aria-label={feedLabel}
+                tabIndex={0}
+              >
+                <span className="feed-status-dot" />
+                <span className="feed-status-tooltip">{feedLabel}</span>
+              </span>
+            )}
           </div>
         </header>
 
