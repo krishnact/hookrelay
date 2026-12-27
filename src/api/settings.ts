@@ -48,7 +48,7 @@ const savedFilterStateSchema = z.object({
   selectedStatuses: z.array(z.string().max(50)).max(20).default([]),
   eventType: z.string().max(200).default(''),
   datePreset: z
-    .enum(['all', '15m', '90m', '24h', 'today', 'yesterday', 'older_90m', '7d', '30d', 'custom'])
+    .enum(['all', '15m', '1h', '90m', '24h', 'today', 'yesterday', 'older_90m', '7d', '30d', 'custom'])
     .default('all'),
   fromLocal: z.string().max(50).default(''),
   toLocal: z.string().max(50).default(''),

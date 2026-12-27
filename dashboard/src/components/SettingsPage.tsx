@@ -77,7 +77,9 @@ export function SettingsPage({
         <AccountSettings user={currentUser ?? null} onPasswordChanged={onProfileChanged} />
       )}
 
-      {resolvedTab === 'about' && <AboutSettings />}
+      {resolvedTab === 'about' && (
+        <AboutSettings currentUser={currentUser ?? null} authEnabled={authEnabled} />
+      )}
     </div>
   );
 }

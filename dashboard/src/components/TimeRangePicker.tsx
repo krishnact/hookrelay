@@ -21,8 +21,8 @@ const DROPDOWN_OPTIONS: { id: DatePresetId; label: string }[] = [
     label:
       preset.id === '15m'
         ? 'Last 15 minutes'
-        : preset.id === '90m'
-          ? 'Last 90 minutes'
+        : preset.id === '1h'
+          ? 'Last 1 hour'
           : preset.id === '6h'
             ? 'Last 6 hours'
             : preset.id === '12h'

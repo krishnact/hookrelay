@@ -2,7 +2,15 @@ import { useEffect, useState } from 'react';
 import { api } from '../api/client.ts';
 import { copyToClipboard } from '../utils/clipboard.ts';
 import { GITHUB_REPO_URL } from '../utils/project.ts';
+import type { AuthUserInfo } from './AccountSettings.tsx';
 import { CheckIcon, CopyIcon, RefreshIcon } from './Icons.tsx';
+
+const FALLBACK_VERSION = '0.2.0';
+
+interface AboutSettingsProps {
+  currentUser?: AuthUserInfo | null;
+  authEnabled?: boolean;
+}
 
 function formatUptime(seconds: number | undefined): string {
   if (!seconds || !Number.isFinite(seconds)) return '—';
@@ -19,13 +27,17 @@ function formatUptime(seconds: number | undefined): string {
   return parts.join(' ');
 }
 
-export function AboutSettings() {
+export function AboutSettings({ currentUser = null, authEnabled = false }: AboutSettingsProps) {
+  const canViewRuntime =
+    !authEnabled || Boolean(currentUser?.is_site_admin_org && !currentUser?.impersonation?.active);
+
   const [status, setStatus] = useState<any | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(canViewRuntime);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   const load = async () => {
+    if (!canViewRuntime) return;
     try {
       setLoading(true);
       setError(null);
@@ -38,8 +50,15 @@ export function AboutSettings() {
   };
 
   useEffect(() => {
+    if (!canViewRuntime) {
+      setStatus(null);
+      setError(null);
+      setLoading(false);
+      return;
+    }
     load();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canViewRuntime]);
 
   const handleCopyCommit = async (sha: string) => {
     const ok = await copyToClipboard(sha);
@@ -48,6 +67,67 @@ export function AboutSettings() {
       window.setTimeout(() => setCopied(false), 1800);
     }
   };
+
+  if (!canViewRuntime) {
+    const orgName = currentUser?.organization_name;
+    const orgDomainId = currentUser?.organization_domain_id;
+    const hasOrg = Boolean(orgName || orgDomainId);
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', maxWidth: '820px' }}>
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">About hookrelay</h2>
+              <p className="card-subtitle">Webhook gateway</p>
+            </div>
+          </div>
+
+          <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <div className={hasOrg ? 'form-grid-2' : undefined} style={{ gap: '14px' }}>
+              <div style={{ background: 'var(--surface-2)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '12px 14px' }}>
+                <div className="field-hint">Version</div>
+                <div className="mono" style={{ fontSize: '16px', fontWeight: 600, marginTop: '3px' }}>
+                  v{FALLBACK_VERSION}
+                </div>
+              </div>
+
+              {hasOrg && (
+                <div style={{ background: 'var(--surface-2)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '12px 14px' }}>
+                  <div className="field-hint">Organization</div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '3px', flexWrap: 'wrap' }}>
+                    {orgName && (
+                      <span style={{ fontSize: '14px', fontWeight: 600 }}>
+                        {orgName}
+                      </span>
+                    )}
+                    {orgDomainId && (
+                      <span className="badge badge-neutral mono" style={{ fontSize: '12px' }}>
+                        {orgDomainId}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '14px' }}>
+              <div className="field-hint">Source</div>
+              <a
+                href={GITHUB_REPO_URL}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="mono"
+                style={{ display: 'inline-block', marginTop: '4px', color: 'var(--accent-color)', fontSize: '12.5px' }}
+              >
+                github.com/krishnact/hookrelay
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (loading && !status) {
     return <div style={{ color: 'var(--text-muted)', fontSize: '13px' }}>Loading system info...</div>;
@@ -78,7 +158,7 @@ export function AboutSettings() {
             <div style={{ background: 'var(--surface-2)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '12px 14px' }}>
               <div className="field-hint">Version</div>
               <div className="mono" style={{ fontSize: '16px', fontWeight: 600, marginTop: '3px' }}>
-                v{build.version || status?.version || '0.2.0'}
+                v{build.version || status?.version || FALLBACK_VERSION}
               </div>
             </div>
 
