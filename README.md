@@ -63,6 +63,25 @@ Run a single node for a small install, or split ingest, dashboard, and delivery 
 
 ---
 
+## Screenshots
+
+### Events Dashboard
+Real-time event log with per-minute volume chart, organization context, customizable payload columns (such as `PRICE`), and resizable sticky columns.
+
+![Events dashboard showing 29,621 webhooks in the last 15 minutes, 100% delivery rate, per-minute peak chart, and custom PRICE column](./docs/images/events-dashboard.png)
+
+### Platform Settings (Retry & Backoff)
+Site Admin global controls for retry backoff (with live schedule preview), worker concurrency, limits, Kafka reply, data retention, transform sandbox, SMTP, and SSO/OIDC.
+
+![Platform Settings Retry and Exponential Backoff with live Schedule Preview](./docs/images/platform-settings-retry.jpg)
+
+### Settings → About (Site Admin View)
+Version, Git commit hash, build metadata, Node.js runtime, PostgreSQL connection latency, and rate limiter backend. *(Regular organization members see a streamlined version/organization/source card.)*
+
+![Settings About page in Site Admin view showing version, commit, build time, Node.js runtime, PostgreSQL latency, and Redis rate limiter](./docs/images/settings-about-admin.jpg)
+
+---
+
 ## Where hookrelay stands out
 
 These are the operating controls that matter most when one source feeds receivers with different latency, method, and freshness needs. A fuller comparison with other self-hosted gateways is in [HookRelay Comparison](./docs/HookRelay-Comparison.md).

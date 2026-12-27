@@ -539,6 +539,10 @@ HookRelay separates user-facing organization settings from global platform and S
 | **Administration → Platform Settings** | `/platform/*` | Retry & Backoff, Worker & Circuit, Limits, Kafka Reply, Data Retention, Transform Sandbox, SMTP Email, SSO / OIDC | Site Admin organization (or all users when auth is disabled for runtime/delivery tabs) |
 | **Administration → Site Admin** | `/site-admin/*` | Organizations (CRUD, 4-letter `domain_id`, suspend, impersonate), Common Pool sources (`/webhook/pool/default/:source`) & events, Global Users, Global Audit Log | Site Admin organization only |
 
+![Platform Settings showing Retry & Exponential Backoff and the live Schedule Preview](./images/platform-settings-retry.jpg)
+
+![Settings About page for Site Admin showing build metadata and live PostgreSQL/Redis runtime status](./images/settings-about-admin.jpg)
+
 When testing a non-`main` branch with `docker-compose.yml`, override the build context URL (because `docker-compose.yml` defaults to `#main` on GitHub):
 
 ```bash

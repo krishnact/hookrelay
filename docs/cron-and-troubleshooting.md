@@ -105,6 +105,8 @@ WHERE e.received_at < NOW() - INTERVAL '90 minutes'
 
 hookrelay uses **exponential backoff with jitter** (all parameters configurable in **Administration → Platform Settings** or YAML):
 
+![Platform Settings Retry and Exponential Backoff with live Schedule Preview](./images/platform-settings-retry.jpg)
+
 ```mermaid
 flowchart LR
   Attempt["Failed attempt"] -->|"check retry budget"| Retry{"Retries left?"}
