@@ -156,8 +156,13 @@ export const statsRoutes: FastifyPluginAsync = async (fastify) => {
 
   // GET /api/stats/breakdown — per-source & per-endpoint metrics with range sparklines
   fastify.get('/breakdown', async (request, reply) => {
-    const ws = await requireWorkspace(request, reply, db);
-    if (!ws) return;
+    const showAll = Boolean(request.authUser?.is_env_admin || request.authUser?.is_site_admin_org);
+    let scopedWsId: string | null = null;
+    if (!showAll) {
+      const ws = await requireWorkspace(request, reply, db);
+      if (!ws) return;
+      scopedWsId = ws.id;
+    }
     const range = readRange(request.query, reply);
     if (!range) return;
     const query = (request.query ?? {}) as { search?: string; type?: string };
@@ -167,19 +172,24 @@ export const statsRoutes: FastifyPluginAsync = async (fastify) => {
     const todayStr = `${new Date().toISOString().split('T')[0]}T00:00:00.000Z`;
     const last24h = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
 
-    const sourceParams: unknown[] = [todayStr, last24h, ws.id];
+    const sourceParams: unknown[] = scopedWsId ? [todayStr, last24h, scopedWsId] : [todayStr, last24h];
+    const sourceWhere = scopedWsId ? 'WHERE s.workspace_id = $3' : 'WHERE 1=1';
     const sourceJoinTime = appendTimeFilter('e.received_at', range, sourceParams);
 
-    const sourceDeliveryParams: unknown[] = [ws.id];
+    const sourceDeliveryParams: unknown[] = scopedWsId ? [scopedWsId] : [];
+    const sourceDeliveryWhere = scopedWsId ? 'WHERE e.workspace_id = $1' : 'WHERE 1=1';
     const sourceDeliveryTime = appendTimeFilter('e.received_at', range, sourceDeliveryParams);
 
-    const sourceHourParams: unknown[] = [ws.id];
+    const sourceHourParams: unknown[] = scopedWsId ? [scopedWsId] : [];
+    const sourceHourWhere = scopedWsId ? 'WHERE workspace_id = $1' : 'WHERE 1=1';
     const sourceHourTime = chartWindowFilter('received_at', range, sourceHourParams);
 
-    const endpointParams: unknown[] = [last24h, ws.id];
+    const endpointParams: unknown[] = scopedWsId ? [last24h, scopedWsId] : [last24h];
+    const endpointWhere = scopedWsId ? 'WHERE ep.workspace_id = $2' : 'WHERE 1=1';
     const endpointJoinTime = appendTimeFilter('d.created_at', range, endpointParams);
 
-    const endpointHourParams: unknown[] = [ws.id];
+    const endpointHourParams: unknown[] = scopedWsId ? [scopedWsId] : [];
+    const endpointHourWhere = scopedWsId ? 'WHERE ep.workspace_id = $1' : 'WHERE 1=1';
     const endpointHourTime = chartWindowFilter('d.created_at', range, endpointHourParams);
 
     const eventHourBucket = bucketSql('received_at', range.grain);
@@ -209,7 +219,7 @@ export const statsRoutes: FastifyPluginAsync = async (fastify) => {
            MAX(e.received_at) AS last_event_at
          FROM sources s
          LEFT JOIN events e ON e.source_id = s.id${sourceJoinTime}
-         WHERE s.workspace_id = $3
+         ${sourceWhere}
          GROUP BY s.id
          ORDER BY COUNT(e.id) DESC, s.name ASC`,
         sourceParams,
@@ -225,7 +235,7 @@ export const statsRoutes: FastifyPluginAsync = async (fastify) => {
            COUNT(CASE WHEN d.status = 'dead' THEN 1 END)::int AS dead_count
          FROM events e
          JOIN deliveries d ON d.event_id = e.id
-         WHERE e.workspace_id = $1${sourceDeliveryTime}
+         ${sourceDeliveryWhere}${sourceDeliveryTime}
          GROUP BY e.source_id`,
         sourceDeliveryParams,
       ),
@@ -234,7 +244,7 @@ export const statsRoutes: FastifyPluginAsync = async (fastify) => {
                 ${eventHourBucket} AS hour_bucket,
                 COUNT(id)::int AS count
          FROM events
-         WHERE workspace_id = $1${sourceHourTime}
+         ${sourceHourWhere}${sourceHourTime}
          GROUP BY source_id, hour_bucket`,
         sourceHourParams,
       ),
@@ -255,7 +265,7 @@ export const statsRoutes: FastifyPluginAsync = async (fastify) => {
            (SELECT d2.last_error FROM deliveries d2 WHERE d2.endpoint_id = ep.id AND d2.last_error IS NOT NULL ORDER BY COALESCE(d2.completed_at, d2.created_at) DESC LIMIT 1) AS last_error
          FROM endpoints ep
          LEFT JOIN deliveries d ON d.endpoint_id = ep.id${endpointJoinTime}
-         WHERE ep.workspace_id = $2
+         ${endpointWhere}
          GROUP BY ep.id
          ORDER BY COUNT(d.id) DESC, ep.url ASC`,
         endpointParams,
@@ -266,7 +276,7 @@ export const statsRoutes: FastifyPluginAsync = async (fastify) => {
                 COUNT(d.id)::int AS count
          FROM deliveries d
          JOIN endpoints ep ON ep.id = d.endpoint_id
-         WHERE ep.workspace_id = $1${endpointHourTime}
+         ${endpointHourWhere}${endpointHourTime}
          GROUP BY d.endpoint_id, hour_bucket`,
         endpointHourParams,
       ),

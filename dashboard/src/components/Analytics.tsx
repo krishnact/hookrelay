@@ -359,7 +359,9 @@ export function Analytics({ stats, timeRange, onSelectEvent }: AnalyticsProps) {
           {loading ? (
             <div className="card card-body" style={{ color: 'var(--text-muted)', fontSize: '13px' }}>Loading source stats...</div>
           ) : filteredSources.length === 0 ? (
-            <div className="card empty-state">No sources match your filter.</div>
+            <div className="card empty-state">
+              {search.trim() || typeFilter !== 'all' ? 'No sources match your filter.' : 'No sources found in this scope.'}
+            </div>
           ) : (
             <ResizableCardGrid>
               {filteredSources.map((src) => (
@@ -449,7 +451,9 @@ export function Analytics({ stats, timeRange, onSelectEvent }: AnalyticsProps) {
           {loading ? (
             <div className="card card-body" style={{ color: 'var(--text-muted)', fontSize: '13px' }}>Loading endpoint stats...</div>
           ) : filteredEndpoints.length === 0 ? (
-            <div className="card empty-state">No endpoints match your filter.</div>
+            <div className="card empty-state">
+              {search.trim() || typeFilter !== 'all' ? 'No endpoints match your filter.' : 'No endpoints found in this scope.'}
+            </div>
           ) : (
             <ResizableCardGrid>
               {filteredEndpoints.map((ep) => (

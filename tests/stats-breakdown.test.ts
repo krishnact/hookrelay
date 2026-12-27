@@ -120,4 +120,28 @@ describe('analytics per-source and per-endpoint stats API', () => {
     expect(String(linkedCall?.[0])).toContain('e.source_id = $1');
     expect(linkedCall?.[1]).toEqual(expect.arrayContaining(['src_1', from, to]));
   });
+
+  it('scopes breakdown across all workspaces for Site Admin users', async () => {
+    const adminApp = Fastify();
+    const adminDbQuery = vi.fn()
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] });
+    adminApp.decorate('db', { query: adminDbQuery } as any);
+    adminApp.addHook('onRequest', async (request) => {
+      request.authUser = { is_site_admin_org: true } as any;
+    });
+    await adminApp.register(statsRoutes, { prefix: '/api/stats' });
+    await adminApp.ready();
+
+    const res = await adminApp.inject({ method: 'GET', url: '/api/stats/breakdown' });
+    expect(res.statusCode).toBe(200);
+    for (const call of adminDbQuery.mock.calls) {
+      expect(String(call[0])).not.toContain('workspace_id =');
+    }
+
+    await adminApp.close();
+  });
 });
