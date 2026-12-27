@@ -82,6 +82,21 @@ Worked scenarios for these controls, including the App X synchronous POST flow, 
 
 ---
 
+## Observed Performance
+
+As a rough baseline from a single-node **UpCloud VPS (4 vCPU, 8 GB RAM)** running the full stack:
+
+| Workload | Throughput | Notes |
+|---|---|---|
+| **Ingestion** | ~300 events/sec | Accepting and durably persisting incoming webhooks |
+| **Queue drain (delivery)** | ~150 events/sec | Load balancing across two endpoints, no payload transformation |
+
+![15-minute load test on UpCloud 4 vCPU / 8 GB RAM VPS: 119,486 webhooks, 100% delivery rate, 0 dead letters](./docs/images/benchmark-4vcpu-8gb.png)
+
+Actual numbers vary with payload size, receiver latency, TLS overhead, database disk IOPS, transform scripts, and the number of ingest/worker replicas. See [`examples/stressTest`](./examples/stressTest/README.md) to benchmark your own deployment.
+
+---
+
 ## Quick Start
 
 ### Docker Compose (recommended)
