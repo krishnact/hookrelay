@@ -18,6 +18,9 @@ describe('systemState & health/drain endpoints', () => {
       query: async (sql: string) => {
         if (!dbHealthy) throw new Error('connection refused');
         if (sql.includes('COUNT(*)')) return { rows: [{ total_queued: 3, due_now: 1 }] };
+        if (sql.includes('FROM workspaces w') || sql.includes('FROM organizations')) {
+          return { rows: [{ id: 'ws_pool_default', workspace_id: 'ws_pool_default', organization_id: 'org_site_admin', status: 'active' }] };
+        }
         return { rows: [{ '?column?': 1 }] };
       },
     } as any);
@@ -79,7 +82,7 @@ describe('systemState & health/drain endpoints', () => {
     expect(isPublicRoute('GET', '/readyz')).toBe(true);
     expect(isPublicRoute('HEAD', '/readyz')).toBe(true);
     expect(isPublicRoute('GET', '/api/health')).toBe(true);
-    expect(isPublicRoute('POST', '/webhook/:source')).toBe(true);
+    expect(isPublicRoute('POST', '/webhook/:organization/:workspace/:source')).toBe(true);
 
     expect(isPublicRoute('GET', '/api/system/status')).toBe(false);
     expect(isPublicRoute('POST', '/api/system/drain')).toBe(false);
@@ -129,7 +132,7 @@ describe('systemState & health/drain endpoints', () => {
 
     const hookDown = await app.inject({
       method: 'POST',
-      url: '/webhook/stripe',
+      url: '/webhook/pool/default/stripe',
       payload: { id: 'evt_1' },
     });
     expect(hookDown.statusCode).toBe(503);
@@ -161,7 +164,7 @@ describe('systemState & health/drain endpoints', () => {
   it('blocks webhook forwarding loops carrying outgoing HookRelay delivery headers with 409', async () => {
     const singleLoop = await app.inject({
       method: 'POST',
-      url: '/webhook/test',
+      url: '/webhook/pool/default/test',
       headers: { 'x-hookrelay-delivery-id': 'dlv_123' },
       payload: { ok: true },
     });
@@ -170,7 +173,7 @@ describe('systemState & health/drain endpoints', () => {
 
     const batchLoop = await app.inject({
       method: 'POST',
-      url: '/webhook/test',
+      url: '/webhook/pool/default/test',
       headers: { 'x-hookrelay-batch': 'true' },
       payload: { batch: true },
     });

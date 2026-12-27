@@ -119,6 +119,21 @@ describe('Per-claim delivery fencing tokens (#3)', () => {
         return { rows: [{ circuit_state: 'closed', circuit_failure_count: 0, circuit_last_failure_at: null }] };
       }
       if (sql.includes('UPDATE endpoints')) return { rowCount: 1, rows: [] };
+      if (sql.includes('UPDATE deliveries d') && sql.includes('FROM unnest(') && sql.includes('lock_token IS NOT DISTINCT FROM t.lock_token')) {
+        const ids = (params?.[4] as string[]) ?? [];
+        const tokens = (params?.[5] as Array<string | null>) ?? [];
+        const statuses = (params?.[6] as string[]) ?? [];
+        const returned: Array<{ id: string }> = [];
+        for (let i = 0; i < ids.length; i++) {
+          const row = rows.get(ids[i]);
+          if (row && row.lock_token === tokens[i]) {
+            row.status = statuses[i];
+            row.lock_token = null;
+            returned.push({ id: ids[i] });
+          }
+        }
+        return { rowCount: returned.length, rows: returned };
+      }
       if (sql.includes('UPDATE deliveries') && sql.includes('lock_token IS NOT DISTINCT FROM')) {
         const id = params?.[7];
         const tok = params?.[8];
