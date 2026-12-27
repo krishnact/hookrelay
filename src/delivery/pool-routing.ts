@@ -236,17 +236,35 @@ export async function routeCommonPoolEvent(
     createdEventIds.push(tenantEventId);
 
     const defaultRouterId = await ensureDefaultRouter(db, workspaceId, targetOrg.id);
+    const deliveryIds: string[] = [];
+    const eventIds: string[] = [];
+    const routerIds: string[] = [];
+    const endpointIds: string[] = [];
+    const firstEligibleAts: Array<string | null> = [];
     for (const ep of endpoints) {
       const deliveryId = `del_${nanoid(12)}`;
-      const firstEligibleAt = computeFirstEligibleAt(receivedAt, ep.initial_delay_ms);
+      deliveryIds.push(deliveryId);
+      eventIds.push(tenantEventId);
+      routerIds.push(ep.router_id ?? defaultRouterId);
+      endpointIds.push(ep.endpoint_id);
+      firstEligibleAts.push(computeFirstEligibleAt(receivedAt, ep.initial_delay_ms));
+      createdDeliveryIds.push(deliveryId);
+    }
+    if (deliveryIds.length > 0) {
       await db.query(
         `INSERT INTO deliveries (
            id, event_id, router_id, endpoint_id, status, first_eligible_at
          )
-         VALUES ($1, $2, $3, $4, 'pending', $5::timestamptz)`,
-        [deliveryId, tenantEventId, ep.router_id ?? defaultRouterId, ep.endpoint_id, firstEligibleAt],
+         SELECT id, event_id, router_id, endpoint_id, 'pending', first_eligible_at
+         FROM unnest(
+           $1::text[],
+           $2::text[],
+           $3::text[],
+           $4::text[],
+           $5::timestamptz[]
+         ) AS t(id, event_id, router_id, endpoint_id, first_eligible_at)`,
+        [deliveryIds, eventIds, routerIds, endpointIds, firstEligibleAts],
       );
-      createdDeliveryIds.push(deliveryId);
     }
   }
 
