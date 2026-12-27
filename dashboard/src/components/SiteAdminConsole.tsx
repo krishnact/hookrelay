@@ -40,9 +40,12 @@ export function SiteAdminConsole({
   const resolvedTab = tabs.some(([id]) => id === activeTab) ? activeTab : 'organizations';
 
   const [orgs, setOrgs] = useState<any[]>([]);
+  const [orgsLoading, setOrgsLoading] = useState(true);
   const [poolSources, setPoolSources] = useState<any[]>([]);
   const [poolEvents, setPoolEvents] = useState<any[]>([]);
+  const [poolLoading, setPoolLoading] = useState(true);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [auditLoading, setAuditLoading] = useState(true);
 
   const [newOrgSlug, setNewOrgSlug] = useState('');
   const [newOrgName, setNewOrgName] = useState('');
@@ -53,25 +56,53 @@ export function SiteAdminConsole({
 
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  const loadAll = async () => {
+  const loadOrganizations = async () => {
     try {
-      const [orgsRes, psRes, peRes, audRes] = await Promise.all([
-        api.getAdminOrganizations(),
+      setOrgsLoading(true);
+      const orgsRes = await api.getAdminOrganizations();
+      setOrgs(orgsRes?.organizations ?? []);
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err.message || 'Failed to load organizations.' });
+    } finally {
+      setOrgsLoading(false);
+    }
+  };
+
+  const loadPool = async () => {
+    try {
+      setPoolLoading(true);
+      const [psRes, peRes] = await Promise.all([
         api.getAdminPoolSources(),
         api.getAdminPoolEvents(),
-        api.getAdminAuditLogs({ limit: 100 }),
       ]);
-      setOrgs(orgsRes?.organizations ?? []);
       setPoolSources(psRes?.sources ?? []);
       setPoolEvents(peRes?.events ?? []);
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err.message || 'Failed to load common pool data.' });
+    } finally {
+      setPoolLoading(false);
+    }
+  };
+
+  const loadAuditLogs = async () => {
+    try {
+      setAuditLoading(true);
+      const audRes = await api.getAdminAuditLogs({ limit: 100 });
       setAuditLogs(audRes?.logs ?? []);
     } catch (err: any) {
-      setFeedback({ type: 'error', message: err.message || 'Failed to load Site Admin data.' });
+      setFeedback({ type: 'error', message: err.message || 'Failed to load audit logs.' });
+    } finally {
+      setAuditLoading(false);
     }
+  };
+
+  const loadAll = async () => {
+    await Promise.all([loadOrganizations(), loadPool(), loadAuditLogs()]);
   };
 
   useEffect(() => {
     loadAll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleCreateOrg = async (e: React.FormEvent) => {
@@ -197,7 +228,20 @@ export function SiteAdminConsole({
                   </tr>
                 </thead>
                 <tbody>
-                  {orgs.map((o) => (
+                  {orgsLoading && orgs.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)', fontSize: '13px' }}>
+                        Loading organizations...
+                      </td>
+                    </tr>
+                  ) : orgs.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)', fontSize: '13px' }}>
+                        No organizations found.
+                      </td>
+                    </tr>
+                  ) : (
+                  orgs.map((o) => (
                     <tr key={o.id}>
                       <td>
                         <div style={{ fontWeight: 600 }}>{o.name} {o.is_site_admin && <span className="badge badge-accent">Site Admin</span>}</div>
@@ -233,7 +277,8 @@ export function SiteAdminConsole({
                         )}
                       </td>
                     </tr>
-                  ))}
+                  ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -274,7 +319,11 @@ export function SiteAdminConsole({
               <table className="table">
                 <thead><tr><th>Name</th><th>Ingest URL</th><th>Provider</th><th>Subscriptions</th></tr></thead>
                 <tbody>
-                  {poolSources.length === 0 && <tr><td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>No common pool sources configured.</td></tr>}
+                  {poolLoading && poolSources.length === 0 ? (
+                    <tr><td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>Loading pool sources...</td></tr>
+                  ) : poolSources.length === 0 && (
+                    <tr><td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>No common pool sources configured.</td></tr>
+                  )}
                   {poolSources.map((s) => (
                     <tr key={s.id}>
                       <td className="mono">{s.name}</td>
@@ -293,7 +342,11 @@ export function SiteAdminConsole({
               <table className="table">
                 <thead><tr><th>Time</th><th>Source</th><th>Event Type</th><th>Status</th><th>Note</th></tr></thead>
                 <tbody>
-                  {poolEvents.length === 0 && <tr><td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>No pool events received yet.</td></tr>}
+                  {poolLoading && poolEvents.length === 0 ? (
+                    <tr><td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>Loading pool events...</td></tr>
+                  ) : poolEvents.length === 0 && (
+                    <tr><td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>No pool events received yet.</td></tr>
+                  )}
                   {poolEvents.map((ev) => (
                     <tr key={ev.id}>
                       <td style={{ fontSize: '12px' }}>{new Date(ev.received_at).toLocaleString()}</td>
@@ -319,7 +372,11 @@ export function SiteAdminConsole({
             <table className="table">
               <thead><tr><th>Time</th><th>Actor</th><th>Organization</th><th>Action</th><th>Resource</th></tr></thead>
               <tbody>
-                {auditLogs.length === 0 && <tr><td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>No audit entries yet.</td></tr>}
+                {auditLoading && auditLogs.length === 0 ? (
+                  <tr><td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>Loading audit log...</td></tr>
+                ) : auditLogs.length === 0 && (
+                  <tr><td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>No audit entries yet.</td></tr>
+                )}
                 {auditLogs.map((log) => (
                   <tr key={log.id}>
                     <td style={{ fontSize: '12px' }}>{new Date(log.created_at).toLocaleString()}</td>

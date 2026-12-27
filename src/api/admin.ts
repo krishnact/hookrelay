@@ -73,12 +73,27 @@ interface OrgCountRow extends OrganizationDbRow {
 
 const ORG_LIST_SQL = `
   SELECT o.*,
-    (SELECT COUNT(*)::text FROM organization_memberships m WHERE m.organization_id = o.id) AS member_count,
-    (SELECT COUNT(*)::text FROM workspaces w WHERE w.organization_id = o.id) AS workspace_count,
-    (SELECT COUNT(*)::text FROM sources s WHERE s.organization_id = o.id) AS source_count,
-    (SELECT COUNT(*)::text FROM endpoints e WHERE e.organization_id = o.id) AS endpoint_count,
-    (SELECT COUNT(*)::text FROM events ev WHERE ev.organization_id = o.id) AS event_count
+    COALESCE(m.cnt, 0)::text AS member_count,
+    COALESCE(w.cnt, 0)::text AS workspace_count,
+    COALESCE(s.cnt, 0)::text AS source_count,
+    COALESCE(ep.cnt, 0)::text AS endpoint_count,
+    COALESCE(ev.cnt, 0)::text AS event_count
   FROM organizations o
+  LEFT JOIN (
+    SELECT organization_id, COUNT(*) AS cnt FROM organization_memberships GROUP BY organization_id
+  ) m ON m.organization_id = o.id
+  LEFT JOIN (
+    SELECT organization_id, COUNT(*) AS cnt FROM workspaces GROUP BY organization_id
+  ) w ON w.organization_id = o.id
+  LEFT JOIN (
+    SELECT organization_id, COUNT(*) AS cnt FROM sources GROUP BY organization_id
+  ) s ON s.organization_id = o.id
+  LEFT JOIN (
+    SELECT organization_id, COUNT(*) AS cnt FROM endpoints GROUP BY organization_id
+  ) ep ON ep.organization_id = o.id
+  LEFT JOIN (
+    SELECT organization_id, COUNT(*) AS cnt FROM events GROUP BY organization_id
+  ) ev ON ev.organization_id = o.id
 `;
 
 function serializeOrgWithCounts(row: OrgCountRow) {

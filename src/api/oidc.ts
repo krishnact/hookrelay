@@ -197,7 +197,10 @@ export const oidcPublicRoutes: FastifyPluginAsync = async (fastify) => {
         }
       }
 
-      const email = typeof mergedClaims.email === 'string' ? mergedClaims.email : null;
+      const email = typeof mergedClaims.email === 'string' ? mergedClaims.email.trim() : null;
+      const normalizedEmail = email ? email.toLowerCase() : null;
+      const emailExplicitlyUnverified =
+        mergedClaims.email_verified === false || mergedClaims.email_verified === 'false';
       const displayName =
         typeof mergedClaims.name === 'string'
           ? mergedClaims.name.slice(0, 80)
@@ -228,8 +231,8 @@ export const oidcPublicRoutes: FastifyPluginAsync = async (fastify) => {
 
         // Upgrade legacy fallback usernames (sso-xxxxxx) to the user's email when available.
         let upgradedUsername: string | null = null;
-        if (email && /^sso-[0-9a-f]{6}$/.test(idRes.rows[0].username)) {
-          const candidate = sanitizeOidcUsername(email);
+        if (normalizedEmail && /^sso-[0-9a-f]{6}$/.test(idRes.rows[0].username)) {
+          const candidate = sanitizeOidcUsername(normalizedEmail);
           const envUsername = (process.env.HOOKRELAY_USERNAME ?? '').trim().toLowerCase();
           if (candidate !== envUsername) {
             const check = await db.query('SELECT 1 FROM users WHERE username = $1 AND id <> $2', [candidate, userId]);
@@ -247,7 +250,7 @@ export const oidcPublicRoutes: FastifyPluginAsync = async (fastify) => {
                  last_login_at = NOW(),
                  updated_at = NOW()
              WHERE id = $4`,
-            [displayName, email ? email.toLowerCase() : null, upgradedUsername, userId],
+            [displayName, normalizedEmail, upgradedUsername, userId],
           );
           await db.query(
             `UPDATE organization_memberships SET role = $1, updated_at = NOW()
@@ -262,51 +265,94 @@ export const oidcPublicRoutes: FastifyPluginAsync = async (fastify) => {
                  username = COALESCE($2, username),
                  last_login_at = NOW()
              WHERE id = $3`,
-            [email ? email.toLowerCase() : null, upgradedUsername, userId],
+            [normalizedEmail, upgradedUsername, userId],
           );
         }
       } else {
-        if (Number(provider.auto_create_users) !== 1) {
-          return redirectWithError(
-            reply,
-            'No local account is linked to this SSO identity. Ask the administrator to enable auto-provisioning.',
+        // Match an existing user (local or another IdP) by email address so the same
+        // person always lands in the same account and organizations.
+        const existingByEmail = normalizedEmail
+          ? await db.query<{ id: string; active: number; username: string; email: string | null }>(
+              `SELECT id, active, username, email
+               FROM users
+               WHERE LOWER(email) = $1 OR LOWER(username) = $1
+               ORDER BY CASE WHEN LOWER(email) = $1 THEN 0 ELSE 1 END, created_at ASC
+               LIMIT 1`,
+              [normalizedEmail],
+            )
+          : { rows: [] as Array<{ id: string; active: number; username: string; email: string | null }> };
+
+        if (existingByEmail.rows[0]) {
+          if (emailExplicitlyUnverified) {
+            return redirectWithError(
+              reply,
+              'Please verify your email address with the identity provider before signing in to an existing account.',
+            );
+          }
+          const existing = existingByEmail.rows[0];
+          if (Number(existing.active) !== 1) {
+            return redirectWithError(reply, 'Your account has been disabled by an administrator.');
+          }
+          userId = existing.id;
+
+          await db.query(
+            `INSERT INTO user_identities (id, user_id, provider_id, subject, email)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (provider_id, subject) DO NOTHING`,
+            [`uid_${nanoid(12)}`, userId, provider.id, subject, normalizedEmail],
           );
+          await db.query(
+            `UPDATE users
+             SET email = COALESCE(email, $1),
+                 display_name = COALESCE(display_name, $2),
+                 last_login_at = NOW(),
+                 updated_at = NOW()
+             WHERE id = $3`,
+            [normalizedEmail, displayName, userId],
+          );
+        } else {
+          if (Number(provider.auto_create_users) !== 1) {
+            return redirectWithError(
+              reply,
+              'No local account is linked to this SSO identity. Ask the administrator to enable auto-provisioning.',
+            );
+          }
+
+          const baseUsername = sanitizeOidcUsername(
+            normalizedEmail ||
+              (typeof mergedClaims.preferred_username === 'string'
+                ? mergedClaims.preferred_username
+                : `${provider.slug}-${subject.slice(0, 8)}`),
+          );
+
+          let finalUsername = baseUsername;
+          const envUsername = (process.env.HOOKRELAY_USERNAME ?? '').trim().toLowerCase();
+          for (let attempt = 0; attempt < 10; attempt++) {
+            const check = await db.query('SELECT 1 FROM users WHERE username = $1', [finalUsername]);
+            if (check.rowCount === 0 && finalUsername !== envUsername) break;
+            finalUsername = `${baseUsername.slice(0, 190)}-${nanoid(4).toLowerCase()}`;
+          }
+
+          userId = `usr_${nanoid(12)}`;
+          await db.query(
+            `INSERT INTO users (id, username, email, display_name, password_hash, active, must_change_password, last_login_at)
+             VALUES ($1, $2, $3, $4, $5, 1, 0, NOW())`,
+            [userId, finalUsername, normalizedEmail, displayName, OIDC_PASSWORD_SENTINEL],
+          );
+          await db.query(
+            `INSERT INTO organization_memberships (organization_id, user_id, role)
+             VALUES ('org_default', $1, $2)
+             ON CONFLICT (organization_id, user_id) DO NOTHING`,
+            [userId, mappedRole === 'admin' ? 'admin' : 'operator'],
+          );
+          await invalidateUserMembershipCache(userId);
+          await db.query(
+            `INSERT INTO user_identities (id, user_id, provider_id, subject, email)
+             VALUES ($1, $2, $3, $4, $5)`,
+            [`uid_${nanoid(12)}`, userId, provider.id, subject, normalizedEmail],
+          );
+          invalidateUserCountCache();
         }
-
-        const baseUsername = sanitizeOidcUsername(
-          email ||
-            (typeof mergedClaims.preferred_username === 'string'
-              ? mergedClaims.preferred_username
-              : `${provider.slug}-${subject.slice(0, 8)}`),
-        );
-
-        let finalUsername = baseUsername;
-        const envUsername = (process.env.HOOKRELAY_USERNAME ?? '').trim().toLowerCase();
-        for (let attempt = 0; attempt < 10; attempt++) {
-          const check = await db.query('SELECT 1 FROM users WHERE username = $1', [finalUsername]);
-          if (check.rowCount === 0 && finalUsername !== envUsername) break;
-          finalUsername = `${baseUsername.slice(0, 190)}-${nanoid(4).toLowerCase()}`;
-        }
-
-        userId = `usr_${nanoid(12)}`;
-        await db.query(
-          `INSERT INTO users (id, username, email, display_name, password_hash, active, must_change_password, last_login_at)
-           VALUES ($1, $2, $3, $4, $5, 1, 0, NOW())`,
-          [userId, finalUsername, email ? email.toLowerCase() : null, displayName, OIDC_PASSWORD_SENTINEL],
-        );
-        await db.query(
-          `INSERT INTO organization_memberships (organization_id, user_id, role)
-           VALUES ('org_default', $1, $2)
-           ON CONFLICT (organization_id, user_id) DO NOTHING`,
-          [userId, mappedRole === 'admin' ? 'admin' : 'operator'],
-        );
-        await invalidateUserMembershipCache(userId);
-        await db.query(
-          `INSERT INTO user_identities (id, user_id, provider_id, subject, email)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [`uid_${nanoid(12)}`, userId, provider.id, subject, email],
-        );
-        invalidateUserCountCache();
       }
 
       const { token } = await createDbSession(db, userId);
