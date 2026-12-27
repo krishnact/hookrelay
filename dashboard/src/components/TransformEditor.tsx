@@ -36,6 +36,11 @@ const SCRIPT_TEMPLATES: { label: string; code: string; routerOnly?: boolean }[] 
     routerOnly: true,
     code: `return {\n  payload,\n  decisions: {\n    include_endpoints: ['orders-receiver'],\n    delay_ms: 5000,\n    max_retries: 3,\n    dedupe_key: getField('id', event.id),\n  },\n};`,
   },
+  {
+    label: 'Random Load Balance',
+    routerOnly: true,
+    code: `const endpoints = Array.isArray(router.endpoints) ? router.endpoints : [];\nif (endpoints.length === 0) {\n  return { payload };\n}\nconst selected = endpoints[Math.floor(Math.random() * endpoints.length)];\nreturn {\n  payload,\n  decisions: {\n    include_endpoints: [selected.id],\n  },\n};`,
+  },
 ];
 
 interface RecentEventItem {

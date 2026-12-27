@@ -697,7 +697,7 @@ export class DeliveryWorker {
              )
              AND NOT (e.id = ANY($5::text[]))
          ),
-         ranked AS (
+         ranked AS MATERIALIZED (
            SELECT c.id, c.rn
            FROM eligible_endpoints e
            CROSS JOIN LATERAL (
@@ -709,7 +709,6 @@ export class DeliveryWorker {
                  AND e.drain_policy = 'fifo'
                ORDER BY COALESCE(d.next_retry_at, d.created_at) ASC, d.created_at ASC
                LIMIT $6
-               FOR UPDATE OF d SKIP LOCKED
              ) d
            ) c
            UNION ALL
@@ -724,7 +723,6 @@ export class DeliveryWorker {
                  AND e.drain_policy = 'lifo'
                ORDER BY COALESCE(d.next_retry_at, d.created_at) DESC, d.created_at DESC
                LIMIT $6
-               FOR UPDATE OF d SKIP LOCKED
              ) d
            ) c
            UNION ALL
@@ -740,7 +738,6 @@ export class DeliveryWorker {
                  WHERE ${duePredicate}
                    AND e.drain_policy = 'random'
                  LIMIT 200
-                 FOR UPDATE OF d SKIP LOCKED
                ) s
                ORDER BY random()
                LIMIT $6
@@ -748,10 +745,14 @@ export class DeliveryWorker {
            ) c
          ),
          candidates AS (
-           SELECT r.id, r.rn
-           FROM ranked r
+           SELECT d.id, r.rn
+           FROM deliveries d
+           JOIN ranked r ON d.id = r.id
+           WHERE d.status IN ('pending', 'retrying')
+             AND d.locked_at IS NULL
            ORDER BY r.rn ASC
            LIMIT $3
+           FOR UPDATE OF d SKIP LOCKED
          ),
          claimed AS (
            UPDATE deliveries d
