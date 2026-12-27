@@ -69,6 +69,110 @@ export async function recordDeliveryAttempt(db: Pool, record: DeliveryAttemptRec
   }
 }
 
+export async function recordDeliveryAttemptsBatch(
+  db: Pool,
+  records: DeliveryAttemptRecord[],
+): Promise<void> {
+  if (records.length === 0) return;
+  if (records.length === 1) {
+    return recordDeliveryAttempt(db, records[0]);
+  }
+  try {
+    const ids: string[] = [];
+    const deliveryIds: string[] = [];
+    const attempts: number[] = [];
+    const statuses: string[] = [];
+    const methods: string[] = [];
+    const urls: string[] = [];
+    const reqHeadersList: string[] = [];
+    const reqBodies: Array<string | null> = [];
+    const respStatuses: Array<number | null> = [];
+    const respHeadersList: Array<string | null> = [];
+    const respBodies: Array<string | null> = [];
+    const errors: Array<string | null> = [];
+    const durations: number[] = [];
+    const attemptedAts: string[] = [];
+
+    // Snapshot shared request headers/body once when records come from the same HTTP batch call.
+    const first = records[0];
+    const sharedReqHeaders = headersJson(snapshotRequestHeaders(first.requestHeaders)) ?? '{}';
+    const sharedRespHeaders = headersJson(first.responseHeaders);
+    const sharedUrl = capText(first.requestUrl, ATTEMPT_URL_LIMIT) ?? '';
+    const sharedReqBody = capText(first.requestBody, ATTEMPT_BODY_LIMIT);
+    const sharedRespBody = capText(first.responseBody, ATTEMPT_BODY_LIMIT);
+
+    for (const r of records) {
+      ids.push(`att_${nanoid()}`);
+      deliveryIds.push(r.deliveryId);
+      attempts.push(r.attempt);
+      statuses.push(r.status);
+      methods.push(r.requestMethod);
+      urls.push(r.requestUrl === first.requestUrl ? sharedUrl : (capText(r.requestUrl, ATTEMPT_URL_LIMIT) ?? ''));
+      reqHeadersList.push(
+        r.requestHeaders === first.requestHeaders
+          ? sharedReqHeaders
+          : (headersJson(snapshotRequestHeaders(r.requestHeaders)) ?? '{}'),
+      );
+      reqBodies.push(r.requestBody === first.requestBody ? sharedReqBody : capText(r.requestBody, ATTEMPT_BODY_LIMIT));
+      respStatuses.push(r.responseStatus);
+      respHeadersList.push(
+        r.responseHeaders === first.responseHeaders ? sharedRespHeaders : headersJson(r.responseHeaders),
+      );
+      respBodies.push(
+        r.responseBody === first.responseBody ? sharedRespBody : capText(r.responseBody, ATTEMPT_BODY_LIMIT),
+      );
+      errors.push(r.error);
+      durations.push(Math.max(0, Math.round(r.durationMs)));
+      attemptedAts.push(r.attemptedAt);
+    }
+
+    await db.query(
+      `INSERT INTO delivery_attempts (
+         id, delivery_id, attempt, status, request_method, request_url,
+         request_headers, request_body, response_status, response_headers,
+         response_body, error, duration_ms, attempted_at
+       )
+       SELECT * FROM unnest(
+         $1::text[],
+         $2::text[],
+         $3::int[],
+         $4::text[],
+         $5::text[],
+         $6::text[],
+         $7::text[],
+         $8::text[],
+         $9::int[],
+         $10::text[],
+         $11::text[],
+         $12::text[],
+         $13::int[],
+         $14::timestamptz[]
+       )`,
+      [
+        ids,
+        deliveryIds,
+        attempts,
+        statuses,
+        methods,
+        urls,
+        reqHeadersList,
+        reqBodies,
+        respStatuses,
+        respHeadersList,
+        respBodies,
+        errors,
+        durations,
+        attemptedAts,
+      ],
+    );
+  } catch (err) {
+    console.warn(
+      `[hookrelay] Failed to record batch of ${records.length} delivery attempt(s):`,
+      (err as Error).message,
+    );
+  }
+}
+
 export function parseStoredHeaders(raw: unknown): Record<string, string> {
   if (!raw) return {};
   if (typeof raw === 'object' && !Array.isArray(raw)) {

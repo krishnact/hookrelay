@@ -161,44 +161,94 @@ export async function insertRouteDeliveries(
     transformFailedStage?: 'router' | 'endpoint' | null;
   },
 ): Promise<string[]> {
-  const ids: string[] = [];
+  if (opts.routes.length === 0) return [];
   const status = opts.status ?? 'pending';
+  const completedAt = status === 'dead' ? new Date().toISOString() : null;
+  const serializedHeaders = opts.transformedHeaders ? JSON.stringify(opts.transformedHeaders) : null;
+  const failedStage = status === 'transform_failed' ? (opts.transformFailedStage ?? 'router') : null;
+  const baseReceivedAt = opts.receivedAt ?? new Date();
+
+  const ids: string[] = [];
+  const eventIds: string[] = [];
+  const routerIds: string[] = [];
+  const endpointIds: string[] = [];
+  const statuses: string[] = [];
+  const firstEligibleAts: Array<string | null> = [];
+  const lastErrors: Array<string | null> = [];
+  const completedAts: Array<string | null> = [];
+  const maxRetriesList: Array<number | null> = [];
+  const transformedBodies: Array<string | null> = [];
+  const transformedHeadersList: Array<string | null> = [];
+  const transformedQueries: Array<string | null> = [];
+  const urlOverrides: Array<string | null> = [];
+  const failedStages: Array<string | null> = [];
+
   for (const route of opts.routes) {
     const deliveryId = opts.idPrefix ? `${opts.idPrefix}${nanoid(12)}` : nanoid();
     const firstEligibleAt =
       opts.immediate || status === 'dead'
         ? null
         : computeDecisionEligibleAt(
-            opts.receivedAt ?? new Date(),
+            baseReceivedAt,
             route.initial_delay_ms,
             opts.delayMs,
             opts.deferUntil,
           );
-    await db.query(
-      `INSERT INTO deliveries (
-         id, event_id, router_id, endpoint_id, status, first_eligible_at, last_error,
-         completed_at, max_retries, router_transformed_body, router_transformed_headers,
-         router_transformed_query, endpoint_url_override, transform_failed_stage
-       )
-       VALUES ($1, $2, $3, $4, $5, $6::timestamptz, $7, $8::timestamptz, $9, $10, $11, $12, $13, $14)`,
-      [
-        deliveryId,
-        opts.eventId,
-        route.router_id,
-        route.endpoint_id,
-        status,
-        firstEligibleAt,
-        opts.lastError ?? null,
-        status === 'dead' ? new Date().toISOString() : null,
-        opts.maxRetries ?? null,
-        opts.transformedBody ?? null,
-        opts.transformedHeaders ? JSON.stringify(opts.transformedHeaders) : null,
-        opts.transformedQuery ?? null,
-        opts.endpointUrlOverrides?.[route.endpoint_id] ?? null,
-        status === 'transform_failed' ? (opts.transformFailedStage ?? 'router') : null,
-      ],
-    );
     ids.push(deliveryId);
+    eventIds.push(opts.eventId);
+    routerIds.push(route.router_id);
+    endpointIds.push(route.endpoint_id);
+    statuses.push(status);
+    firstEligibleAts.push(firstEligibleAt);
+    lastErrors.push(opts.lastError ?? null);
+    completedAts.push(completedAt);
+    maxRetriesList.push(opts.maxRetries ?? null);
+    transformedBodies.push(opts.transformedBody ?? null);
+    transformedHeadersList.push(serializedHeaders);
+    transformedQueries.push(opts.transformedQuery ?? null);
+    urlOverrides.push(opts.endpointUrlOverrides?.[route.endpoint_id] ?? null);
+    failedStages.push(failedStage);
   }
+
+  // Single round-trip batched insert via unnest()
+  await db.query(
+    `INSERT INTO deliveries (
+       id, event_id, router_id, endpoint_id, status, first_eligible_at, last_error,
+       completed_at, max_retries, router_transformed_body, router_transformed_headers,
+       router_transformed_query, endpoint_url_override, transform_failed_stage
+     )
+     SELECT * FROM unnest(
+       $1::text[],
+       $2::text[],
+       $3::text[],
+       $4::text[],
+       $5::text[],
+       $6::timestamptz[],
+       $7::text[],
+       $8::timestamptz[],
+       $9::int[],
+       $10::text[],
+       $11::text[],
+       $12::text[],
+       $13::text[],
+       $14::text[]
+     )`,
+    [
+      ids,
+      eventIds,
+      routerIds,
+      endpointIds,
+      statuses,
+      firstEligibleAts,
+      lastErrors,
+      completedAts,
+      maxRetriesList,
+      transformedBodies,
+      transformedHeadersList,
+      transformedQueries,
+      urlOverrides,
+      failedStages,
+    ],
+  );
   return ids;
 }

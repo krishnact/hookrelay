@@ -5,9 +5,11 @@ import { createHash } from 'node:crypto';
 import type { DeliveryTemplateContext } from './templates.js';
 import { parseQueryParams, serializeQueryParams } from './query-params.js';
 import {
+  checkoutOrganizationVmContext,
   getIsolatedTransformAdapter,
   resolveEffectiveTransformMode,
   runInOrganizationVmPool,
+  type PooledVmCheckout,
 } from './transform-runner.js';
 import type { TransformSandboxMode } from '../organizations.js';
 
@@ -57,7 +59,13 @@ export function scriptReferencesIdentifier(script: string, pattern: RegExp): boo
 }
 const TRANSFORM_CACHE_MAX_ENTRIES = 256;
 
-const transformCache = new Map<string, vm.Script>();
+export interface CompiledTransformEntry {
+  compiled: vm.Script;
+  needsLodash: boolean;
+  needsDayjs: boolean;
+}
+
+const transformCache = new Map<string, CompiledTransformEntry>();
 let transformCacheHits = 0;
 let transformCacheMisses = 0;
 let transformCacheEvictions = 0;
@@ -77,10 +85,10 @@ function compiledTransformSource(script: string): string {
 }
 
 function transformCacheKey(script: string): string {
-  return createHash('sha256').update(compiledTransformSource(script)).digest('hex');
+  return createHash('sha256').update(script).digest('hex');
 }
 
-function compileTransformScript(script: string): vm.Script {
+function getCompiledTransformEntry(script: string): CompiledTransformEntry {
   const key = transformCacheKey(script);
   const cached = transformCache.get(key);
   if (cached) {
@@ -92,7 +100,12 @@ function compileTransformScript(script: string): vm.Script {
 
   transformCacheMisses++;
   const compiled = new vm.Script(compiledTransformSource(script));
-  transformCache.set(key, compiled);
+  const entry: CompiledTransformEntry = {
+    compiled,
+    needsLodash: scriptReferencesIdentifier(script, /\b(?:lodash|_)\b/),
+    needsDayjs: scriptReferencesIdentifier(script, /\bdayjs\b/),
+  };
+  transformCache.set(key, entry);
   if (transformCache.size > TRANSFORM_CACHE_MAX_ENTRIES) {
     const oldestKey = transformCache.keys().next().value as string | undefined;
     if (oldestKey) {
@@ -100,7 +113,11 @@ function compileTransformScript(script: string): vm.Script {
       transformCacheEvictions++;
     }
   }
-  return compiled;
+  return entry;
+}
+
+function compileTransformScript(script: string): vm.Script {
+  return getCompiledTransformEntry(script).compiled;
 }
 
 export function invalidateTransformScript(script: string | null | undefined): void {
@@ -133,6 +150,7 @@ export interface TransformInput {
   eventType: string | null;
   sourceName: string;
   context?: Partial<DeliveryTemplateContext>;
+  vmCheckout?: PooledVmCheckout | null;
   organizationId?: string;
   transformMode?: TransformSandboxMode | null;
 }
@@ -411,6 +429,46 @@ export function validateTransformScript(script: string): string | null {
  * URL overrides are honored only for endpoints marked dynamic and events
  * authenticated with a source token or valid signature.
  */
+/**
+ * Acquire a reusable VM context checkout for a batch of deliveries sharing the same
+ * organization and transform script(s). Returns null when `vm-pool` mode is inactive.
+ * Always call `release()` in a `finally` block.
+ */
+export function checkoutBatchTransformContext(
+  organizationId: string | undefined,
+  transformMode: TransformSandboxMode | null | undefined,
+  scripts: Array<string | null | undefined>,
+): PooledVmCheckout | null {
+  if (!organizationId) return null;
+  if (resolveEffectiveTransformMode(transformMode) !== 'vm-pool') return null;
+  const nonEmpty = scripts.filter((s): s is string => typeof s === 'string' && s.trim().length > 0);
+  if (nonEmpty.length === 0) return null;
+
+  let needsLodash = false;
+  let needsDayjs = false;
+  for (const s of nonEmpty) {
+    const entry = getCompiledTransformEntry(s);
+    if (entry.needsLodash) needsLodash = true;
+    if (entry.needsDayjs) needsDayjs = true;
+  }
+
+  return checkoutOrganizationVmContext({
+    organizationId,
+    needsLodash,
+    needsDayjs,
+    initLibraries: (ctx) => {
+      if (needsLodash) {
+        getLodashScript().runInContext(ctx, { timeout: 1000 });
+        getLibraryAliasesScript().runInContext(ctx, { timeout: TRANSFORM_TIMEOUT_MS });
+      }
+      if (needsDayjs) {
+        getDayjsScript().runInContext(ctx, { timeout: 1000 });
+      }
+      return { hasLodash: needsLodash, hasDayjs: needsDayjs };
+    },
+  });
+}
+
 export function applyTransform(script: string, input: TransformInput): TransformResult {
   const start = performance.now();
 
@@ -518,9 +576,7 @@ export function applyTransform(script: string, input: TransformInput): Transform
     throw new Error('Custom JavaScript transforms are disabled for this organization.');
   }
 
-  const needsLodash = scriptReferencesIdentifier(script, /\b(?:lodash|_)\b/);
-  const needsDayjs = scriptReferencesIdentifier(script, /\bdayjs\b/);
-  const compiled = compileTransformScript(script);
+  const { compiled, needsLodash, needsDayjs } = getCompiledTransformEntry(script);
 
   let result: unknown;
   if (effectiveMode === 'isolated') {
@@ -531,6 +587,8 @@ export function applyTransform(script: string, input: TransformInput): Transform
       );
     }
     result = adapter.run(script, sandbox, TRANSFORM_TIMEOUT_MS);
+  } else if (input.vmCheckout) {
+    result = input.vmCheckout.run(compiled, sandbox, TRANSFORM_TIMEOUT_MS);
   } else if (effectiveMode === 'vm-pool' && input.organizationId) {
     result = runInOrganizationVmPool({
       organizationId: input.organizationId,

@@ -95,7 +95,7 @@ describe('Router transform decisions', () => {
     );
 
     const inserts = query.mock.calls.filter(([sql]) => String(sql).includes('INSERT INTO deliveries'));
-    expect(inserts.map((call) => call[1][3])).toEqual(['ep_orders']);
+    expect(inserts.flatMap((call) => call[1][3])).toEqual(['ep_orders']);
   });
 
   it('parks registry-selected deliveries when transform fails even if incoming eventType differed', async () => {
@@ -123,8 +123,8 @@ describe('Router transform decisions', () => {
 
     const inserts = query.mock.calls.filter(([sql]) => String(sql).includes('INSERT INTO deliveries'));
     expect(inserts).toHaveLength(1);
-    expect(inserts[0][1][3]).toBe('ep_orders');
-    expect(inserts[0][1][4]).toBe('transform_failed');
+    expect(inserts[0][1][3][0]).toBe('ep_orders');
+    expect(inserts[0][1][4][0]).toBe('transform_failed');
   });
 
   it('keeps ordinary routing when no domain is provided or the registry has no match', async () => {
@@ -149,7 +149,7 @@ describe('Router transform decisions', () => {
     );
 
     const inserts = query.mock.calls.filter(([sql]) => String(sql).includes('INSERT INTO deliveries'));
-    expect(inserts.map((call) => call[1][3])).toEqual([
+    expect(inserts.flatMap((call) => call[1][3])).toEqual([
       'ep_orders',
       'ep_fallback',
       'ep_orders',
@@ -233,10 +233,10 @@ describe('Router transform decisions', () => {
     expect(ids).toHaveLength(1);
     const insert = query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO deliveries'));
     expect(insert).toBeTruthy();
-    expect(insert![1][3]).toBe('ep_orders');
-    expect(insert![1][5]).toBe('2026-12-22T12:00:04.000Z');
-    expect(insert![1][8]).toBe(2);
-    expect(JSON.parse(insert![1][9])).toEqual({ id: 'ord_1', routed: true });
+    expect(insert![1][3][0]).toBe('ep_orders');
+    expect(insert![1][5][0]).toBe('2026-12-22T12:00:04.000Z');
+    expect(insert![1][8][0]).toBe(2);
+    expect(JSON.parse(insert![1][9][0])).toEqual({ id: 'ord_1', routed: true });
   });
 
   it('stores an authenticated router transform dynamic URL on the delivery', async () => {
@@ -265,7 +265,7 @@ describe('Router transform decisions', () => {
     );
 
     const insert = query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO deliveries'));
-    expect(insert?.[1][12]).toBe('https://tenant.example.test/orders');
+    expect(insert?.[1][12][0]).toBe('https://tenant.example.test/orders');
   });
 
   it('rejects dynamic URL decisions from unauthenticated router transforms', async () => {
@@ -293,8 +293,8 @@ describe('Router transform decisions', () => {
     );
 
     const insert = query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO deliveries'));
-    expect(insert?.[1][4]).toBe('transform_failed');
-    expect(insert?.[1][12]).toBeNull();
+    expect(insert?.[1][4][0]).toBe('transform_failed');
+    expect(insert?.[1][12][0]).toBeNull();
   });
 
   it('creates dead deliveries for drop and duplicate dedupe keys', async () => {
@@ -323,8 +323,8 @@ describe('Router transform decisions', () => {
       },
     );
     const dropInsert = query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO deliveries'));
-    expect(dropInsert![1][4]).toBe('dead');
-    expect(String(dropInsert![1][6])).toContain('unpaid');
+    expect(dropInsert![1][4][0]).toBe('dead');
+    expect(String(dropInsert![1][6][0])).toContain('unpaid');
 
     query.mockClear();
     await dispatchEventDeliveries(
@@ -345,8 +345,8 @@ describe('Router transform decisions', () => {
       },
     );
     const dupInsert = query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO deliveries'));
-    expect(dupInsert![1][4]).toBe('dead');
-    expect(String(dupInsert![1][6])).toContain('dedupe_key');
+    expect(dupInsert![1][4][0]).toBe('dead');
+    expect(String(dupInsert![1][6][0])).toContain('dedupe_key');
   });
 
   it('parks router transform failures by default and preserves receipt-time eligibility', async () => {
@@ -370,11 +370,11 @@ describe('Router transform decisions', () => {
       },
     );
     const insert = query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO deliveries'));
-    expect(insert![1][4]).toBe('transform_failed');
-    expect(insert![1][5]).toBe('2026-12-22T12:00:05.000Z');
-    expect(insert![1][7]).toBeNull();
-    expect(String(insert![1][6])).toContain('router transform error');
-    expect(insert![1][13]).toBe('router');
+    expect(insert![1][4][0]).toBe('transform_failed');
+    expect(insert![1][5][0]).toBe('2026-12-22T12:00:05.000Z');
+    expect(insert![1][7][0]).toBeNull();
+    expect(String(insert![1][6][0])).toContain('router transform error');
+    expect(insert![1][13][0]).toBe('router');
   });
 
   it('passes through a failed router transform when the policy is passthrough', async () => {
@@ -398,9 +398,9 @@ describe('Router transform decisions', () => {
       },
     );
     const insert = query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO deliveries'));
-    expect(insert![1][4]).toBe('pending');
-    expect(insert![1][9]).toBe('{"id":"ord_1"}');
-    expect(JSON.parse(insert![1][10])).toEqual({ 'content-type': 'application/json' });
+    expect(insert![1][4][0]).toBe('pending');
+    expect(insert![1][9][0]).toBe('{"id":"ord_1"}');
+    expect(JSON.parse(insert![1][10][0])).toEqual({ 'content-type': 'application/json' });
   });
 
   it('skips delay and dedupe on immediate replay', async () => {
@@ -428,7 +428,7 @@ describe('Router transform decisions', () => {
 
     expect(query.mock.calls.some(([sql]) => String(sql).includes('router_dedupe_keys'))).toBe(false);
     const insert = query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO deliveries'));
-    expect(insert![1][4]).toBe('pending');
-    expect(insert![1][5]).toBeNull();
+    expect(insert![1][4][0]).toBe('pending');
+    expect(insert![1][5][0]).toBeNull();
   });
 });

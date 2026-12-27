@@ -99,7 +99,7 @@ describe('routing hooks', () => {
 
     const insert = query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO deliveries'));
     expect(ids).toHaveLength(1);
-    expect(JSON.parse(insert?.[1][9])).toEqual({ pre: true, post: true });
+    expect(JSON.parse(insert?.[1][9][0])).toEqual({ pre: true, post: true });
   });
 
   it('exposes the event registry to pre-routing hooks and lets them override endpoint selection', async () => {
@@ -154,7 +154,7 @@ describe('routing hooks', () => {
     );
 
     const inserts = query.mock.calls.filter(([sql]) => String(sql).includes('INSERT INTO deliveries'));
-    expect(inserts.map((call) => call[1][3])).toEqual(['ep_2']);
+    expect(inserts.flatMap((call) => call[1][3])).toEqual(['ep_2']);
   });
 
   it('isolates in-place header mutations across routers and passthrough fallback', async () => {
@@ -214,8 +214,8 @@ describe('routing hooks', () => {
 
     const inserts = query.mock.calls.filter(([sql]) => String(sql).includes('INSERT INTO deliveries'));
     expect(inserts).toHaveLength(2);
-    expect(JSON.parse(inserts[0][1][10])).toEqual({ 'x-original': '1' });
-    expect(JSON.parse(inserts[1][1][10])['x-saw-leak']).toBe('no');
+    expect(JSON.parse(inserts[0][1][10][0])).toEqual({ 'x-original': '1' });
+    expect(JSON.parse(inserts[1][1][10][0])['x-saw-leak']).toBe('no');
   });
 
   it('rejects invalid hook results and event-type changes after routing', async () => {

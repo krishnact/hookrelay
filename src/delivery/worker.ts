@@ -8,13 +8,13 @@ import { CircuitBreaker } from './circuit-breaker.js';
 import { getNextRetryDelay, shouldRetry } from './retry.js';
 import { getDeliverySettings, settingsEvents } from './settings.js';
 import { EndpointRateLimiter } from './rate-limiter.js';
-import { applyTransform, resolveDynamicEndpointUrl } from './transform.js';
+import { applyTransform, checkoutBatchTransformContext, resolveDynamicEndpointUrl } from './transform.js';
 import { parseTransformFailurePolicy } from './transform-failure.js';
 import { deliveryExcludedByDecisions } from './router-dispatch.js';
 import { buildDeliveryContext, renderHeadersTemplate } from './templates.js';
 import { appendRawQueryToUrl } from './query-params.js';
 import { deliverHttp } from './http-client.js';
-import { recordDeliveryAttempt } from './attempt-log.js';
+import { recordDeliveryAttempt, recordDeliveryAttemptsBatch, type DeliveryAttemptRecord } from './attempt-log.js';
 import {
   drainKafkaReplyOutbox,
   enqueueKafkaReply,
@@ -910,14 +910,19 @@ export class DeliveryWorker {
       metrics.recordDeliveryRateLimited(first.endpoint_id);
       const nextRetryAt = new Date(Date.now() + limitResult.retryAfterMs).toISOString();
       const message = `Rate limited (${first.endpoint_rate_limit_count} per ${first.endpoint_rate_limit_window_sec}s); deferred`;
+      const ids = batch.map((d) => d.id);
+      const tokens = batch.map((d) => d.lock_token ?? null);
+      const updRes = await this.db.query<{ id: string }>(
+        `UPDATE deliveries d
+         SET next_retry_at = $1, last_error = $2, locked_by = NULL, locked_at = NULL, lock_token = NULL
+         FROM unnest($3::text[], $4::text[]) AS t(id, lock_token)
+         WHERE d.id = t.id AND d.lock_token IS NOT DISTINCT FROM t.lock_token
+         RETURNING d.id`,
+        [nextRetryAt, message, ids, tokens],
+      );
+      const updatedSet = new Set(updRes.rows.map((r) => r.id));
       for (const d of batch) {
-        const res = await this.db.query(
-          `UPDATE deliveries
-           SET next_retry_at = $1, last_error = $2, locked_by = NULL, locked_at = NULL, lock_token = NULL
-           WHERE id = $3 AND lock_token IS NOT DISTINCT FROM $4`,
-          [nextRetryAt, message, d.id, d.lock_token ?? null],
-        );
-        if ((res.rowCount ?? 0) === 0) {
+        if (!updatedSet.has(d.id)) {
           console.warn(`[hookrelay-worker:${this.workerId}] Ignored stale rate-limit defer for delivery ${d.id}`);
           continue;
         }
@@ -967,8 +972,19 @@ export class DeliveryWorker {
     const endpointHeaders = renderHeadersTemplate(rawEndpointHeaders, batchCtx);
     const eventsEnvelope: unknown[] = [];
     const deliverableBatch: any[] = [];
+    const batchScripts = [
+      first.endpoint_transform_script,
+      ...batch.filter((d) => d.router_transformed_body == null).map((d) => d.router_transform_script),
+    ];
+    const batchVmCheckout = checkoutBatchTransformContext(
+      first.organization_id ?? undefined,
+      first.organization_transform_mode ?? null,
+      batchScripts,
+    );
+    let batchVmHealthy = true;
 
-    for (const d of batch) {
+    try {
+      for (const d of batch) {
       let bodyStr: string = d.router_transformed_body ?? d.event_body;
       let queryStr: string = d.router_transformed_query ?? d.event_query ?? '';
       let eventHeaders: Record<string, string> = d.event_headers ? JSON.parse(d.event_headers) : {};
@@ -1027,6 +1043,7 @@ export class DeliveryWorker {
             context: eventCtx,
             organizationId: d.organization_id ?? undefined,
             transformMode: d.organization_transform_mode ?? null,
+            vmCheckout: batchVmHealthy ? batchVmCheckout : null,
           });
           const excludedByRouter =
             stage.label === 'router' && deliveryExcludedByDecisions(d, transformed.decisions);
@@ -1083,6 +1100,7 @@ export class DeliveryWorker {
           eventHeaders = transformed.headers;
           queryStr = transformed.query;
         } catch (err) {
+          batchVmHealthy = false;
           const errorMsg = `${stage.label} transform error: ${(err as Error).message}`;
           if (transformPolicyForStage(d, stage.label) === 'passthrough') {
             continue;
@@ -1135,6 +1153,9 @@ export class DeliveryWorker {
         payload: payloadVal,
       });
       deliverableBatch.push({ ...d, outgoing_query: queryStr });
+    }
+    } finally {
+      batchVmCheckout?.release(batchVmHealthy);
     }
 
     if (eventsEnvelope.length === 0) return true;
@@ -1206,6 +1227,12 @@ export class DeliveryWorker {
     const completedAt = new Date().toISOString();
     const cappedBody = responseBody.substring(0, 10000);
 
+    const updateRows: Array<{
+      d: any;
+      attempts: number;
+      nextStatus: Delivery['status'];
+      nextRetryAt: string | null;
+    }> = [];
     for (const d of deliverableBatch) {
       const attempts = d.attempts + 1;
       let nextStatus: Delivery['status'] = status;
@@ -1226,22 +1253,56 @@ export class DeliveryWorker {
           nextStatus = 'dead';
         }
       }
+      updateRows.push({ d, attempts, nextStatus, nextRetryAt });
+    }
 
-      const updRes = await this.db.query(
-        `UPDATE deliveries
-         SET status = $1, attempts = $2, next_retry_at = $3, last_status_code = $4,
-             last_response_body = $5, last_error = $6, completed_at = $7,
-             locked_by = NULL, locked_at = NULL, lock_token = NULL
-         WHERE id = $8 AND lock_token IS NOT DISTINCT FROM $9`,
-        [nextStatus, attempts, nextRetryAt, statusCode, cappedBody, errorMsg, completedAt, d.id, d.lock_token ?? null],
-      );
-      if ((updRes.rowCount ?? 0) === 0) {
-        console.warn(`[hookrelay-worker:${this.workerId}] Ignored stale batch completion for delivery ${d.id}`);
+    // Single round-trip batched completion update via unnest()
+    const updRes = await this.db.query<{ id: string }>(
+      `UPDATE deliveries d
+       SET status = t.status,
+           attempts = t.attempts,
+           next_retry_at = t.next_retry_at,
+           last_status_code = $1,
+           last_response_body = $2,
+           last_error = $3,
+           completed_at = $4,
+           locked_by = NULL,
+           locked_at = NULL,
+           lock_token = NULL
+       FROM unnest(
+         $5::text[],
+         $6::text[],
+         $7::text[],
+         $8::int[],
+         $9::timestamptz[]
+       ) AS t(id, lock_token, status, attempts, next_retry_at)
+       WHERE d.id = t.id AND d.lock_token IS NOT DISTINCT FROM t.lock_token
+       RETURNING d.id`,
+      [
+        statusCode,
+        cappedBody,
+        errorMsg,
+        completedAt,
+        updateRows.map((r) => r.d.id),
+        updateRows.map((r) => r.d.lock_token ?? null),
+        updateRows.map((r) => r.nextStatus),
+        updateRows.map((r) => r.attempts),
+        updateRows.map((r) => r.nextRetryAt),
+      ],
+    );
+    const completedIds = new Set(updRes.rows.map((r) => r.id));
+
+    const attemptRecords: DeliveryAttemptRecord[] = [];
+    const updatedRows: typeof updateRows = [];
+    for (const row of updateRows) {
+      if (!completedIds.has(row.d.id)) {
+        console.warn(`[hookrelay-worker:${this.workerId}] Ignored stale batch completion for delivery ${row.d.id}`);
         continue;
       }
-      await recordDeliveryAttempt(this.db, {
-        deliveryId: d.id,
-        attempt: attempts,
+      updatedRows.push(row);
+      attemptRecords.push({
+        deliveryId: row.d.id,
+        attempt: row.attempts,
         status: status === 'success' ? 'success' : 'failed',
         requestMethod: httpMethod,
         requestUrl: targetUrl,
@@ -1254,8 +1315,16 @@ export class DeliveryWorker {
         durationMs,
         attemptedAt: completedAt,
       });
+    }
+
+    await recordDeliveryAttemptsBatch(this.db, attemptRecords);
+
+    if (updatedRows.length > 0) {
+      await this.db.query("SELECT pg_notify('hookrelay_delivery_update', $1)", [updatedRows[0].d.id]).catch(() => {});
+    }
+    for (const { d, attempts, nextStatus, nextRetryAt } of updatedRows) {
       metrics.recordDelivery(nextStatus, durationMs);
-      const payload = {
+      deliveryEvents.emit('delivery:update', {
         id: d.id,
         event_id: d.event_id,
         endpoint_id: d.endpoint_id,
@@ -1266,9 +1335,7 @@ export class DeliveryWorker {
         last_status_code: statusCode,
         last_error: errorMsg,
         completed_at: completedAt,
-      };
-      deliveryEvents.emit('delivery:update', payload);
-      await this.db.query("SELECT pg_notify('hookrelay_delivery_update', $1)", [d.id]).catch(() => {});
+      });
       await this.publishKafkaReply(d, {
         status: nextStatus,
         attempt: attempts,

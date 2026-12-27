@@ -171,20 +171,26 @@ export function getTransformPoolStats(): PooledVmStats {
   };
 }
 
-export function runInOrganizationVmPool(opts: {
+export interface PooledVmCheckout {
+  run: (script: vm.Script, globals: Record<string, unknown>, timeoutMs: number) => unknown;
+  release: (recycle?: boolean) => void;
+}
+
+/**
+ * Check out a single pooled VM context for an organization so batch deliveries can
+ * execute multiple event transforms inside one checkout instead of acquiring/releasing per item.
+ */
+export function checkoutOrganizationVmContext(opts: {
   organizationId: string;
-  script: vm.Script;
-  timeoutMs: number;
-  globals: Record<string, unknown>;
   initLibraries?: (ctx: vm.Context) => { hasLodash: boolean; hasDayjs: boolean };
   needsLodash: boolean;
   needsDayjs: boolean;
-}): unknown {
+}): PooledVmCheckout {
   const now = Date.now();
   const list = evictExpired(orgPools.get(opts.organizationId) ?? [], now);
   orgPools.set(opts.organizationId, list);
 
-  let entryIndex = list.findIndex(
+  const entryIndex = list.findIndex(
     (e) => (!opts.needsLodash || e.hasLodash) && (!opts.needsDayjs || e.hasDayjs),
   );
   let entry: PooledEntry;
@@ -200,37 +206,68 @@ export function runInOrganizationVmPool(opts: {
     entry = { context: ctx, hasLodash: libs.hasLodash, hasDayjs: libs.hasDayjs, uses: 0, lastUsedAt: now };
   }
 
-  // Bind fresh per-invocation globals and clear them afterwards so delivery payloads never linger.
-  const keys = Object.keys(opts.globals);
-  for (const key of keys) {
-    (entry.context as Record<string, unknown>)[key] = opts.globals[key];
-  }
-
-  let succeeded = false;
-  try {
-    const out = opts.script.runInContext(entry.context, { timeout: opts.timeoutMs });
-    succeeded = true;
-    return out;
-  } catch (err) {
-    poolErrors++;
-    throw err;
-  } finally {
-    for (const key of keys) {
-      delete (entry.context as Record<string, unknown>)[key];
-    }
-    entry.uses++;
-    entry.lastUsedAt = Date.now();
-    if (succeeded && entry.uses < liveConfig.vm_pool_max_uses) {
-      const current = orgPools.get(opts.organizationId) ?? [];
-      if (current.length < liveConfig.vm_pool_max_per_org) {
-        current.push(entry);
-        orgPools.set(opts.organizationId, current);
+  let released = false;
+  let hadError = false;
+  return {
+    run(script, globals, timeoutMs) {
+      const keys = Object.keys(globals);
+      for (const key of keys) {
+        (entry.context as Record<string, unknown>)[key] = globals[key];
+      }
+      try {
+        return script.runInContext(entry.context, { timeout: timeoutMs });
+      } catch (err) {
+        hadError = true;
+        poolErrors++;
+        throw err;
+      } finally {
+        for (const key of keys) {
+          delete (entry.context as Record<string, unknown>)[key];
+        }
+        entry.uses++;
+      }
+    },
+    release(recycle = true) {
+      if (released) return;
+      released = true;
+      entry.lastUsedAt = Date.now();
+      if (recycle && !hadError && entry.uses < liveConfig.vm_pool_max_uses) {
+        const current = orgPools.get(opts.organizationId) ?? [];
+        if (current.length < liveConfig.vm_pool_max_per_org) {
+          current.push(entry);
+          orgPools.set(opts.organizationId, current);
+        } else {
+          poolRecycles++;
+        }
       } else {
         poolRecycles++;
       }
-    } else {
-      poolRecycles++;
-    }
+    },
+  };
+}
+
+export function runInOrganizationVmPool(opts: {
+  organizationId: string;
+  script: vm.Script;
+  timeoutMs: number;
+  globals: Record<string, unknown>;
+  initLibraries?: (ctx: vm.Context) => { hasLodash: boolean; hasDayjs: boolean };
+  needsLodash: boolean;
+  needsDayjs: boolean;
+}): unknown {
+  const checkout = checkoutOrganizationVmContext({
+    organizationId: opts.organizationId,
+    initLibraries: opts.initLibraries,
+    needsLodash: opts.needsLodash,
+    needsDayjs: opts.needsDayjs,
+  });
+  let ok = false;
+  try {
+    const out = checkout.run(opts.script, opts.globals, opts.timeoutMs);
+    ok = true;
+    return out;
+  } finally {
+    checkout.release(ok);
   }
 }
 
