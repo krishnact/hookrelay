@@ -3,6 +3,7 @@ import { firstEligibleDueSql, retryBackoffDueSql } from '../delivery/delay.js';
 import { isRedisConnected } from '../redis.js';
 import { systemState, type SystemStateSnapshot } from '../system-state.js';
 import { getBuildInfo, type BuildInfo } from '../version.js';
+import { inspectWalDirectory, type WalDiskSnapshot } from '../ingestion/wal.js';
 
 export interface ReadinessCheckResult {
   httpStatus: 200 | 503;
@@ -41,6 +42,7 @@ export interface ReadinessCheckResult {
         warning_reasons: string[];
         draining: boolean;
       };
+      wal: WalDiskSnapshot | null;
     };
     rate_limiter: {
       backend: string;
@@ -60,6 +62,12 @@ export async function evaluateReadiness(fastify: FastifyInstance): Promise<Readi
     key_prefix: 'hookrelay:rl',
   };
   const spoolStatus = fastify.webhookSpool?.getStatus();
+  let walSnapshot: WalDiskSnapshot | null = null;
+  try {
+    walSnapshot = inspectWalDirectory();
+  } catch {
+    walSnapshot = null;
+  }
 
   let pgOk = false;
   let pgLatencyMs: number | null = null;
@@ -125,6 +133,7 @@ export async function evaluateReadiness(fastify: FastifyInstance): Promise<Readi
           warning_reasons: spoolStatus?.warning_reasons ?? [],
           draining: spoolStatus?.draining ?? false,
         },
+        wal: walSnapshot,
       },
       rate_limiter: rl,
     },

@@ -4,12 +4,52 @@ import { formatBucketLabel } from '../utils/timeRange.ts';
 
 interface StatsCardsProps {
   stats: any;
+  systemStatus?: {
+    checks?: {
+      spool?: {
+        pending_files?: number;
+        counts_approximate?: boolean;
+        warning?: boolean;
+      };
+      wal?: {
+        present?: boolean;
+        pending_bytes?: number;
+        disk_pressure?: 'ok' | 'warning' | 'critical' | 'unknown';
+      } | null;
+    };
+  } | null;
   expandedChart?: boolean;
   rangeLabel?: string;
 }
 
-export function StatsCards({ stats, expandedChart = false, rangeLabel }: StatsCardsProps) {
+function formatBytesCompact(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
+  const gb = mb / 1024;
+  return `${gb.toFixed(2)} GB`;
+}
+
+export function StatsCards({ stats, systemStatus, expandedChart = false, rangeLabel }: StatsCardsProps) {
   if (!stats) return null;
+
+  const spool = systemStatus?.checks?.spool;
+  const wal = systemStatus?.checks?.wal;
+  const spoolPending = Number(spool?.pending_files ?? 0);
+  const walPendingBytes = Number(wal?.pending_bytes ?? 0);
+  const hasIntakeBacklog = spoolPending > 0 || walPendingBytes > 0;
+  const hasWalInfo = Boolean(wal?.present);
+  const showIntakeLine = Boolean(systemStatus?.checks?.spool || hasWalInfo);
+  const walPressure = wal?.disk_pressure;
+  const intakeColor =
+    walPressure === 'critical'
+      ? 'var(--error-text)'
+      : hasIntakeBacklog || walPressure === 'warning' || spool?.warning
+        ? 'var(--warning-text)'
+        : 'var(--text-muted)';
 
   const events: { hour: string; count: number }[] = stats.events_per_hour || [];
   const counts = events.map((h) => h.count);
@@ -127,6 +167,17 @@ export function StatsCards({ stats, expandedChart = false, rangeLabel }: StatsCa
           {stats.pending_deliveries.toLocaleString()}
         </div>
         <div className="stat-meta">Awaiting dispatch / retry</div>
+        {showIntakeLine && (
+          <div
+            className="stat-meta mono"
+            style={{ color: intakeColor, fontSize: '11px', marginTop: '2px' }}
+            title="Events accepted at HTTP 202 and buffered on disk waiting to drain into PostgreSQL"
+          >
+            {hasWalInfo ? `WAL: ${formatBytesCompact(walPendingBytes)}` : 'WAL: —'}
+            {' · '}
+            {`Spool: ${spoolPending.toLocaleString()}${spool?.counts_approximate ? '+' : ''} files`}
+          </div>
+        )}
       </div>
       </ResizableCard>
 

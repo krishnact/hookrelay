@@ -617,7 +617,7 @@ export default function App() {
 
       {!selectedEventId && currentPage === 'events' && (
         <>
-          <StatsCards stats={stats} rangeLabel={timeRangeLabel(timeRange)} />
+          <StatsCards stats={stats} systemStatus={systemStatus} rangeLabel={timeRangeLabel(timeRange)} />
           <EventList
             key={activeWorkspaceSlug}
             events={events}
