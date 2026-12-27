@@ -6,6 +6,8 @@ import type { SourceItem } from './SourceList.tsx';
 
 interface SourceFormProps {
   sourceId: string | null;
+  organizationDomainId?: string | null;
+  activeWorkspaceSlug?: string;
   onBack: () => void;
   onSaved: () => void;
 }
@@ -50,7 +52,13 @@ function generateSecret(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function SourceForm({ sourceId, onBack, onSaved }: SourceFormProps) {
+export function SourceForm({
+  sourceId,
+  organizationDomainId,
+  activeWorkspaceSlug = 'default',
+  onBack,
+  onSaved,
+}: SourceFormProps) {
   const isEdit = Boolean(sourceId);
   const [loading, setLoading] = useState(isEdit);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -72,6 +80,11 @@ export function SourceForm({ sourceId, onBack, onSaved }: SourceFormProps) {
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const webhookBaseUrl = getWebhookBaseUrl();
+  const orgDomain = editingSource?.organization_domain_id ?? organizationDomainId ?? 'default';
+  const wsSlug = editingSource?.workspace_slug ?? activeWorkspaceSlug ?? 'default';
+  const orgPrefix = orgDomain && orgDomain !== 'default' ? `/${orgDomain}` : '';
+  const wsPrefix = wsSlug && wsSlug !== 'default' ? `/${wsSlug}` : '';
+  const webhookPreviewPath = `/webhook${orgPrefix}${wsPrefix}/${name.trim() || 'my-source'}`;
   const selectedProvider = PROVIDERS.find((p) => p.value === provider) ?? PROVIDERS[0];
 
   useEffect(() => {
@@ -281,7 +294,7 @@ export function SourceForm({ sourceId, onBack, onSaved }: SourceFormProps) {
                 Lowercase letters, numbers, and hyphens.
                 <br />
                 <code className="mono" style={{ color: 'var(--text-secondary)' }}>
-                  POST {webhookBaseUrl}/webhook/{name.trim() || 'my-source'}
+                  POST {webhookBaseUrl}{webhookPreviewPath}
                 </code>
               </span>
             </div>
@@ -445,7 +458,7 @@ export function SourceForm({ sourceId, onBack, onSaved }: SourceFormProps) {
             </label>
             <span className="field-hint">
               Query strings are stored and forwarded the same way as POST. Example:{' '}
-              <code className="mono">GET /webhook/{name || 'source'}?event=ping&amp;user.id=42</code>.
+              <code className="mono">GET {webhookPreviewPath}?event=ping&amp;user.id=42</code>.
             </span>
 
             <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', color: 'var(--text-secondary)', cursor: locked ? 'default' : 'pointer' }}>

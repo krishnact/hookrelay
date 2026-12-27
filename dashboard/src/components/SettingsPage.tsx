@@ -59,6 +59,7 @@ export function SettingsPage({
       {resolvedTab === 'workspaces' && (
         <WorkspaceSettings
           activeWorkspaceSlug={activeWorkspaceSlug}
+          organizationDomainId={currentUser?.organization_domain_id}
           isAdmin={!authEnabled || currentUser?.role === 'admin'}
           onWorkspacesChanged={(nextSlug) => onWorkspacesChanged?.(nextSlug)}
         />

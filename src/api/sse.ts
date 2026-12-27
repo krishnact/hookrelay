@@ -84,6 +84,7 @@ export async function stopSsePgListener(): Promise<void> {
 // Global registry of active SSE connections strictly scoped by organization (+ optional workspace filter)
 interface SseClient {
   organizationId: string;
+  isGlobalViewer: boolean;
   workspaces: string[] | null;
   send: (event: string, data: any) => void;
 }
@@ -102,6 +103,8 @@ function flushBatch(): void {
   const byScope = new Map(pendingNewByScope);
   const byOrg = new Map(pendingNewByOrg);
   const deliveriesByOrg = new Map(pendingDeliveryByOrg);
+  const totalNewAll = [...byOrg.values()].reduce((sum, n) => sum + n, 0);
+  const totalDeliveriesAll = [...deliveriesByOrg.values()].reduce((sum, n) => sum + n, 0);
   const timestamp = new Date().toISOString();
 
   pendingNewByScope.clear();
@@ -111,19 +114,25 @@ function flushBatch(): void {
   if (activeClients.size === 0) return;
   for (const client of activeClients) {
     let newCount = 0;
-    if (!client.workspaces) {
-      newCount = byOrg.get(client.organizationId) ?? 0;
+    let deliveries = 0;
+    if (client.isGlobalViewer) {
+      newCount = totalNewAll;
+      deliveries = totalDeliveriesAll;
     } else {
-      for (const wsSlug of client.workspaces) {
-        newCount += byScope.get(`${client.organizationId}:${wsSlug}`) ?? 0;
+      if (!client.workspaces) {
+        newCount = byOrg.get(client.organizationId) ?? 0;
+      } else {
+        for (const wsSlug of client.workspaces) {
+          newCount += byScope.get(`${client.organizationId}:${wsSlug}`) ?? 0;
+        }
       }
+      deliveries = deliveriesByOrg.get(client.organizationId) ?? 0;
     }
-    const deliveries = deliveriesByOrg.get(client.organizationId) ?? 0;
     if (newCount === 0 && deliveries === 0) continue;
     client.send('batch:update', {
       new_events: newCount,
       delivery_updates: deliveries,
-      workspace: client.workspaces ? client.workspaces.join(',') : undefined,
+      workspace: client.isGlobalViewer ? 'all' : client.workspaces ? client.workspaces.join(',') : undefined,
       timestamp,
     });
   }
@@ -164,7 +173,7 @@ export function broadcastSSE(event: string, data: any): void {
 
   const targetOrgId = typeof data?.organization_id === 'string' ? data.organization_id : null;
   for (const client of activeClients) {
-    if (targetOrgId && client.organizationId !== targetOrgId) continue;
+    if (!client.isGlobalViewer && targetOrgId && client.organizationId !== targetOrgId) continue;
     client.send(event, data);
   }
 }
@@ -172,6 +181,7 @@ export function broadcastSSE(event: string, data: any): void {
 export const sseRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.get('/stream', async (request, reply) => {
     const organizationId = request.authUser?.organization_id ?? DEFAULT_ORG_ID;
+    const isGlobalViewer = Boolean(request.authUser?.is_env_admin || request.authUser?.is_site_admin_org);
     const requestedWorkspaces = extractRequestedWorkspaces(request);
 
     // SSE headers. EventSource with credentials cannot use Access-Control-Allow-Origin: *.
@@ -194,7 +204,7 @@ export const sseRoutes: FastifyPluginAsync = async (fastify) => {
       reply.raw.write(`data: ${JSON.stringify(data)}\n\n`);
     };
 
-    const client: SseClient = { organizationId, workspaces: requestedWorkspaces, send };
+    const client: SseClient = { organizationId, isGlobalViewer, workspaces: requestedWorkspaces, send };
     activeClients.add(client);
 
     // Heartbeat every 15 seconds to keep connection alive

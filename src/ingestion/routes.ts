@@ -5,6 +5,10 @@ import { verifySourceAuthToken } from '../auth-tokens.js';
 import { getLiveRuntimeLimits } from '../runtime-limits.js';
 import { DEFAULT_WORKSPACE_SLUG } from '../workspaces.js';
 import { incomingWebhookBody, rawQueryFromRequestUrl } from '../delivery/query-params.js';
+import {
+  resolveOrgWorkspaceWebhookTarget,
+  resolveTwoSegmentWebhookTarget,
+} from './resolve-target.js';
 
 interface WebhookParams {
   source: string;
@@ -143,54 +147,60 @@ export default async function ingestionRoutes(fastify: FastifyInstance): Promise
   fastify.post<{ Params: { organization: string; workspace: string; source: string } }>(
     '/webhook/:organization/:workspace/:source',
     async (request, reply) => {
-      const orgSlug = request.params.organization.trim().toLowerCase();
-      const wsSlug = request.params.workspace.trim().toLowerCase();
-      const wsRes = await fastify.db.query<{ id: string }>(
-        `SELECT w.id
-         FROM workspaces w
-         JOIN organizations o ON o.id = w.organization_id
-         WHERE LOWER(o.slug) = $1 AND LOWER(w.slug) = $2
-         LIMIT 1`,
-        [orgSlug, wsSlug],
+      const wsId = await resolveOrgWorkspaceWebhookTarget(
+        fastify.db,
+        request.params.organization,
+        request.params.workspace,
       );
-      if (!wsRes.rows[0]) {
-        return reply.status(404).send({ error: `Workspace "${orgSlug}/${wsSlug}" not found.` });
+      if (!wsId) {
+        return reply.status(404).send({
+          error: `Workspace "${request.params.organization}/${request.params.workspace}" not found.`,
+        });
       }
-      return handleWebhook(request, reply, wsRes.rows[0].id, request.params.source);
+      return handleWebhook(request, reply, wsId, request.params.source);
     },
   );
 
   fastify.get<{ Params: { organization: string; workspace: string; source: string } }>(
     '/webhook/:organization/:workspace/:source',
     async (request, reply) => {
-      const orgSlug = request.params.organization.trim().toLowerCase();
-      const wsSlug = request.params.workspace.trim().toLowerCase();
-      const wsRes = await fastify.db.query<{ id: string }>(
-        `SELECT w.id
-         FROM workspaces w
-         JOIN organizations o ON o.id = w.organization_id
-         WHERE LOWER(o.slug) = $1 AND LOWER(w.slug) = $2
-         LIMIT 1`,
-        [orgSlug, wsSlug],
+      const wsId = await resolveOrgWorkspaceWebhookTarget(
+        fastify.db,
+        request.params.organization,
+        request.params.workspace,
       );
-      if (!wsRes.rows[0]) {
-        return reply.status(404).send({ error: `Workspace "${orgSlug}/${wsSlug}" not found.` });
+      if (!wsId) {
+        return reply.status(404).send({
+          error: `Workspace "${request.params.organization}/${request.params.workspace}" not found.`,
+        });
       }
-      return handleWebhook(request, reply, wsRes.rows[0].id, request.params.source);
+      return handleWebhook(request, reply, wsId, request.params.source);
     },
   );
 
   fastify.post<{ Params: WorkspaceWebhookParams }>(
     '/webhook/:workspace/:source',
     async (request, reply) => {
-      return handleWebhook(request, reply, request.params.workspace, request.params.source);
+      const wsId = await resolveTwoSegmentWebhookTarget(fastify.db, request.params.workspace);
+      if (!wsId) {
+        return reply.status(404).send({
+          error: `Organization or workspace "${request.params.workspace}" not found.`,
+        });
+      }
+      return handleWebhook(request, reply, wsId, request.params.source);
     },
   );
 
   fastify.get<{ Params: WorkspaceWebhookParams }>(
     '/webhook/:workspace/:source',
     async (request, reply) => {
-      return handleWebhook(request, reply, request.params.workspace, request.params.source);
+      const wsId = await resolveTwoSegmentWebhookTarget(fastify.db, request.params.workspace);
+      if (!wsId) {
+        return reply.status(404).send({
+          error: `Organization or workspace "${request.params.workspace}" not found.`,
+        });
+      }
+      return handleWebhook(request, reply, wsId, request.params.source);
     },
   );
 

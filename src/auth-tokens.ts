@@ -120,6 +120,8 @@ export function getEmbeddedAuthPolicyHealth(maxAgeMs = getAuthSnapshotMaxAgeMs()
 
 async function refreshCache(db: Pool): Promise<void> {
   const res = await db.query<{
+    workspace_id: string;
+    organization_id: string;
     workspace_slug: string;
     source_name: string;
     token_id: string;
@@ -128,7 +130,9 @@ async function refreshCache(db: Pool): Promise<void> {
     active: number;
     expires_at: Date | string | null;
   }>(
-    `SELECT COALESCE(w.slug, 'default') AS workspace_slug,
+    `SELECT s.workspace_id,
+            COALESCE(w.organization_id, s.organization_id, 'org_default') AS organization_id,
+            COALESCE(w.slug, 'default') AS workspace_slug,
             s.name AS source_name,
             t.id AS token_id,
             t.name AS token_name,
@@ -142,9 +146,12 @@ async function refreshCache(db: Pool): Promise<void> {
   );
 
   const next = new Map<string, CachedTokenEntry[]>();
+  const pushEntry = (key: string, entry: CachedTokenEntry) => {
+    const list = next.get(key);
+    if (list) list.push(entry);
+    else next.set(key, [entry]);
+  };
   for (const row of res.rows) {
-    const wsSlug = (row.workspace_slug || 'default').trim().toLowerCase();
-    const key = `${wsSlug}/${row.source_name}`;
     const entry: CachedTokenEntry = {
       id: row.token_id,
       name: row.token_name,
@@ -153,9 +160,14 @@ async function refreshCache(db: Pool): Promise<void> {
       expires_at:
         row.expires_at instanceof Date ? row.expires_at.toISOString() : row.expires_at ?? null,
     };
-    const list = next.get(key);
-    if (list) list.push(entry);
-    else next.set(key, [entry]);
+    if (row.workspace_id) {
+      const wsId = row.workspace_id.trim().toLowerCase();
+      pushEntry(`${wsId}/${row.source_name}`, entry);
+    }
+    if (!row.organization_id || row.organization_id === 'org_default') {
+      const wsSlug = (row.workspace_slug || 'default').trim().toLowerCase();
+      pushEntry(`${wsSlug}/${row.source_name}`, entry);
+    }
   }
 
   cachedBySource = next;

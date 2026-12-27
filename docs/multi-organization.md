@@ -31,7 +31,7 @@ This is the most important distinction in multi-organization HookRelay:
 | Concept | Direct Organization Sources & Routing | Common Pool Sources & Routing |
 |---|---|---|
 | **Who owns the source?** | A specific Organization (`visibility = 'organization'`) | Dedicated Site Admin Organization (`visibility = 'pool'`) |
-| **Ingestion URL** | `/webhook/:org/:workspace/:source` *(legacy: `/webhook/:source` / `/webhook/:workspace/:source` for `org_default`)* | `/webhook/pool/:source` |
+| **Ingestion URL** | `/webhook/:domain_id/:source` *(or `/webhook/:domain_id/:workspace/:source` for non-default workspaces; slug also accepted; `org_default` also supports `/webhook/:source`)* | `/webhook/pool/:source` |
 | **Who calls it?** | External sender pushing webhooks **exclusively for one organization** | A **shared upstream platform** (SaaS, payment hub, internal event bus) sending events for **many organizations** into one URL |
 | **Signature / Auth Token verification** | Verified against that organization's source secret/tokens | Verified **once** against the pool source secret/tokens; resulting `signature_valid` and `auth_token_valid` flags propagate to each routed copy |
 | **How is the target Organization chosen?** | Implicitly by the URL (`:org` and `:workspace`) | Explicitly by **`domain_id`** (query param `?domain_id=...` → header `x-hookrelay-domain-id` → JSON payload field `domain_id`) |
@@ -73,10 +73,12 @@ HookRelay prevents collisions across organizations at **five layers**:
    - `sources` has `UNIQUE (workspace_id, name)` — Org A and Org B can both have a source named `stripe`.
    - `endpoints` has `UNIQUE (workspace_id, url)` — Org A and Org B can both forward to `https://api.example.com/hook`.
    - `routers`, `auth_tokens`, and `cron_jobs` are all `UNIQUE (workspace_id, name)`.
-2. **Collision-free ingestion URLs** (`src/ingestion/routes.ts`):
-   - **Organization-scoped direct route:** `/webhook/:organization/:workspace/:source` looks up `LOWER(o.slug) = $1 AND LOWER(w.slug) = $2` and resolves to the globally unique internal `workspace.id` (`ws_...`) before spooling/draining.
-   - **Common pool route:** `/webhook/pool/:source` is a static prefix matched ahead of `/webhook/:workspace/:source` and always resolves strictly to `ws_site_admin` (the Site Admin organization's default workspace).
-   - **Legacy 2-segment routes:** `/webhook/:source` and `/webhook/:workspace/:source` only match workspace **slugs inside `org_default`** (or an exact globally unique `ws_...` ID), so two non-default organizations with the same workspace slug can **never** collide or hijack each other's webhook path.
+2. **Collision-free ingestion URLs** (`src/ingestion/routes.ts` & `src/ingestion/resolve-target.ts`):
+   - **Organization-scoped direct route (default workspace):** `/webhook/:domain_id/:source` (also accepts `:org_slug`) resolves that organization's default workspace ID (`ws_...`) before spooling/draining.
+   - **Organization + workspace direct route:** `/webhook/:domain_id/:workspace/:source` (also accepts `:org_slug`) matches `(LOWER(o.domain_id) = $1 OR LOWER(o.slug) = $1) AND LOWER(w.slug) = $2` and resolves to the unique internal `workspace.id` (`ws_...`).
+   - **Common pool route:** `/webhook/pool/:source` is a static prefix matched ahead of `/webhook/:workspace/:source` and always resolves strictly to `ws_site_admin`.
+   - **Legacy `org_default` routes:** `/webhook/:source` and `/webhook/:workspace/:source` (when the first segment does not match an organization's `domain_id` or `slug`) resolve inside `org_default` only.
+   - **Auth token cache isolation:** Both `src/auth-tokens.ts` and `src/ingestion/token-cache.ts` index tokens by internal `workspace_id` (plus `workspace_slug` for `org_default` only), so identical source names across organizations never share or bypass auth tokens.
 3. **Strict `organization_id` ownership checks on artifact links**:
    - Router membership (`router_sources`, `router_endpoints`) and auth token bindings (`source_auth_tokens`) verify `organization_id = $1` for every linked ID. Artifacts can be reused across workspaces **inside the same organization**, never across organizations.
    - Pool subscriptions (`organization_pool_subscriptions`) verify that `pool_source.visibility = 'pool'` and that any linked `endpoint_id` or `router_id` belongs to the subscribing `organization_id`.

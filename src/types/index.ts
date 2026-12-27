@@ -118,6 +118,12 @@ export interface EventEndpointSummary {
 export interface EventWithSource extends WebhookEvent {
   source_name: string;
   source_provider: string;
+  organization_id?: string;
+  organization_slug?: string;
+  organization_name?: string;
+  organization_domain_id?: string;
+  workspace_id?: string;
+  workspace_slug?: string;
   delivery_count: number;
   success_count: number;
   failed_count: number;

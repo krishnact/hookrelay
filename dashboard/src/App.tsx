@@ -626,6 +626,7 @@ export default function App() {
             perPage={eventPageSize}
             sources={sources}
             endpoints={endpoints}
+            showOrganization={Boolean(currentUser?.is_env_admin || currentUser?.is_site_admin_org)}
             initialFilterState={eventFilterState}
             timeRange={timeRange}
             onTimeRangeChange={handleTimeRangeChange}
@@ -664,13 +665,21 @@ export default function App() {
         <SourceForm
           key={`${activeWorkspaceSlug}:${sourceFormKey}`}
           sourceId={sourceFormKey === 'new' ? null : sourceFormKey}
+          organizationDomainId={currentUser?.organization_domain_id}
+          activeWorkspaceSlug={activeWorkspaceSlug}
           onBack={() => navigate({ page: 'sources', subTab: null })}
           onSaved={loadSharedData}
         />
       )}
 
       {!selectedEventId && currentPage === 'tokens' && (
-        <AuthTokens key={activeWorkspaceSlug} sources={sources} onChanged={loadSharedData} />
+        <AuthTokens
+          key={activeWorkspaceSlug}
+          sources={sources}
+          organizationDomainId={currentUser?.organization_domain_id}
+          activeWorkspaceSlug={activeWorkspaceSlug}
+          onChanged={loadSharedData}
+        />
       )}
 
       {!selectedEventId && currentPage === 'routers' && !routerFormKey && (

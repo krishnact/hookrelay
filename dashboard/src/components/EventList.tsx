@@ -139,6 +139,7 @@ interface EventListProps {
   perPage: number;
   sources: any[];
   endpoints: any[];
+  showOrganization?: boolean;
   initialFilterState?: EventFilterState;
   timeRange?: TimeRangeState;
   onTimeRangeChange?: (range: TimeRangeState) => void;
@@ -166,6 +167,7 @@ export function EventList({
   perPage,
   sources,
   endpoints,
+  showOrganization = false,
   initialFilterState,
   timeRange,
   onTimeRangeChange,
@@ -1218,6 +1220,16 @@ export function EventList({
                     </td>
                     <td>
                       <span className="route-cell" title={`${ev.source_name} → ${endpointTitle || '—'}`}>
+                        {showOrganization && ev.organization_domain_id && (
+                          <span
+                            className="badge badge-accent mono"
+                            style={{ fontSize: '10.5px' }}
+                            title={`${ev.organization_name || ev.organization_slug} (${ev.organization_domain_id})${ev.workspace_slug && ev.workspace_slug !== 'default' ? ` / ${ev.workspace_slug}` : ''}`}
+                          >
+                            {ev.organization_domain_id}
+                            {ev.workspace_slug && ev.workspace_slug !== 'default' ? `/${ev.workspace_slug}` : ''}
+                          </span>
+                        )}
                         <span className="badge badge-neutral">{ev.source_name}</span>
                         <span className="route-arrow">→</span>
                         <span className="route-endpoint">{endpointText}</span>
