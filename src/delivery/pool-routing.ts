@@ -6,12 +6,18 @@ import { cachedFetch } from '../cache.js';
 
 type Queryable = Pool | PoolClient;
 
+export interface ParsedBodyHint {
+  parsed: unknown;
+  valid: boolean;
+}
+
 export interface CommonPoolEventInput {
   poolEventId: string;
   poolSourceId: string;
   eventType: string | null;
   headers: Record<string, string>;
   body: string;
+  parsedBody?: ParsedBodyHint;
   query?: string;
   contentType?: string | null;
   signatureValid?: boolean | number | null;
@@ -27,46 +33,69 @@ export interface CommonPoolRouteResult {
   createdDeliveryIds: string[];
 }
 
+export function extractPoolRoutingMetadata(
+  query: string,
+  headers: Record<string, string>,
+  body: string,
+  fallbackEventType: string | null,
+  parsedBody?: ParsedBodyHint,
+): { domainId: string | null; eventType: string | null } {
+  const qs = query.startsWith('?') ? query.slice(1) : query;
+  const fromQuery = new URLSearchParams(qs).get('domain_id')?.trim().toLowerCase() || null;
+  const fromHeader = headers['x-hookrelay-domain-id']?.trim().toLowerCase() || null;
+  let domainId: string | null = fromQuery ?? fromHeader;
+  let eventType: string | null = null;
+
+  let obj: Record<string, unknown> | null = null;
+  if (parsedBody) {
+    if (parsedBody.valid && parsedBody.parsed && typeof parsedBody.parsed === 'object' && !Array.isArray(parsedBody.parsed)) {
+      obj = parsedBody.parsed as Record<string, unknown>;
+    }
+  } else {
+    try {
+      const parsed: unknown = JSON.parse(body);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        obj = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Non-JSON payload
+    }
+  }
+
+  if (obj) {
+    if (!domainId) {
+      const value = obj.domain_id;
+      if (typeof value === 'string' && value.trim()) {
+        domainId = value.trim().toLowerCase();
+      }
+    }
+    for (const key of ['event_type', 'eventType', 'eventtype', 'EventType']) {
+      const val = obj[key];
+      if (typeof val === 'string' && val.trim()) {
+        eventType = val.trim();
+        break;
+      }
+    }
+  }
+
+  return { domainId, eventType: eventType ?? (fallbackEventType?.trim() || null) };
+}
+
 export function extractDomainIdFromRequest(
   query: string,
   headers: Record<string, string>,
   body: string,
+  parsedBody?: ParsedBodyHint,
 ): string | null {
-  const qs = query.startsWith('?') ? query.slice(1) : query;
-  const fromQuery = new URLSearchParams(qs).get('domain_id')?.trim().toLowerCase();
-  if (fromQuery) return fromQuery;
-
-  const fromHeader = headers['x-hookrelay-domain-id']?.trim().toLowerCase();
-  if (fromHeader) return fromHeader;
-
-  try {
-    const parsed: unknown = JSON.parse(body);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const value = (parsed as Record<string, unknown>).domain_id;
-      if (typeof value === 'string' && value.trim()) {
-        return value.trim().toLowerCase();
-      }
-    }
-  } catch {
-    // Non-JSON payload
-  }
-  return null;
+  return extractPoolRoutingMetadata(query, headers, body, null, parsedBody).domainId;
 }
 
-export function extractPoolEventType(fallbackEventType: string | null, body: string): string | null {
-  try {
-    const parsed: unknown = JSON.parse(body);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const obj = parsed as Record<string, unknown>;
-      for (const key of ['event_type', 'eventType', 'eventtype', 'EventType']) {
-        const val = obj[key];
-        if (typeof val === 'string' && val.trim()) return val.trim();
-      }
-    }
-  } catch {
-    // Non-JSON payload
-  }
-  return fallbackEventType?.trim() || null;
+export function extractPoolEventType(
+  fallbackEventType: string | null,
+  body: string,
+  parsedBody?: ParsedBodyHint,
+): string | null {
+  return extractPoolRoutingMetadata('', {}, body, fallbackEventType, parsedBody).eventType;
 }
 
 interface MatchedPoolEndpoint {
@@ -98,7 +127,13 @@ export async function routeCommonPoolEvent(
   db: Queryable,
   input: CommonPoolEventInput,
 ): Promise<CommonPoolRouteResult> {
-  const domainId = extractDomainIdFromRequest(input.query ?? '', input.headers, input.body);
+  const { domainId, eventType } = extractPoolRoutingMetadata(
+    input.query ?? '',
+    input.headers,
+    input.body,
+    input.eventType,
+    input.parsedBody,
+  );
   if (!domainId) {
     const note = 'Missing domain_id (query param, x-hookrelay-domain-id header, or payload field).';
     await updatePoolEventStatus(db, input.poolEventId, 'unrouted', note);
@@ -134,7 +169,6 @@ export async function routeCommonPoolEvent(
     return { status: 'unrouted', note, targetOrganizationId: targetOrg.id, createdEventIds: [], createdDeliveryIds: [] };
   }
 
-  const eventType = extractPoolEventType(input.eventType, input.body);
   if (!eventType) {
     const note = `Missing event_type for domain_id "${domainId}".`;
     await updatePoolEventStatus(db, input.poolEventId, 'unrouted', note);

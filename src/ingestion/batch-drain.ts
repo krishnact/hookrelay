@@ -4,7 +4,7 @@ import { getProvider } from '../providers/registry.js';
 import { parseBodyEventType } from './parser.js';
 import { loadSourceRoutes } from '../routing.js';
 import { dispatchEventDeliveries } from '../delivery/router-dispatch.js';
-import { routeCommonPoolEvent } from '../delivery/pool-routing.js';
+import { routeCommonPoolEvent, type ParsedBodyHint } from '../delivery/pool-routing.js';
 import type { SpoolEnvelope } from './spool.js';
 import type { Source } from '../types/index.js';
 import type { EndpointRateLimiter } from '../delivery/rate-limiter.js';
@@ -83,6 +83,7 @@ interface AcceptedCandidate {
   workspace: WorkspaceRow;
   source: Source;
   bodyText: string;
+  parsedBody: ParsedBodyHint;
   eventType: string | null;
   contentType: string | null;
   signatureValid: boolean | null;
@@ -289,6 +290,7 @@ async function dispatchCandidate(
       eventType,
       headers: envelope.headers,
       body: bodyText,
+      parsedBody: item.parsedBody,
       query: envelope.query ?? '',
       contentType,
       signatureValid,
@@ -308,6 +310,7 @@ async function dispatchCandidate(
     eventType,
     headers: envelope.headers,
     body: bodyText,
+    parsedBody: item.parsedBody,
     query: envelope.query ?? '',
     signatureValid,
     authTokenValid: envelope.auth_token_valid,
@@ -529,7 +532,8 @@ export async function drainEnvelopeBatchToPostgres(
     }
 
     const bodyText = rawBody.toString('utf8');
-    const { parsed: parsedBody } = parseBodyEventType(rawBody);
+    const { parsed: rawParsed } = parseBodyEventType(rawBody);
+    const parsedBody: ParsedBodyHint = { parsed: rawParsed, valid: rawParsed !== null && rawParsed !== undefined };
 
     let signatureValid: boolean | null = null;
     if (source.signing_secret) {
@@ -547,7 +551,7 @@ export async function drainEnvelopeBatchToPostgres(
     let eventType: string | null = null;
     try {
       const provider = getProvider(source.provider);
-      eventType = provider.extractEventType(envelope.headers, parsedBody ?? bodyText);
+      eventType = provider.extractEventType(envelope.headers, rawParsed ?? bodyText);
     } catch {
       // Optional provider extraction
     }
@@ -559,6 +563,7 @@ export async function drainEnvelopeBatchToPostgres(
       workspace,
       source,
       bodyText,
+      parsedBody,
       eventType,
       contentType: envelope.headers['content-type'] ?? null,
       signatureValid,

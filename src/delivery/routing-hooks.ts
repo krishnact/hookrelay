@@ -127,6 +127,13 @@ function normalizeOutput(
   };
 }
 
+export async function hasRoutingHook(
+  phase: RoutingHookPhase,
+  routerName?: string,
+): Promise<boolean> {
+  return (await hookFile(phase, routerName)) !== null;
+}
+
 export async function runRoutingHook(
   phase: RoutingHookPhase,
   routerName: string,
