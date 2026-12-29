@@ -223,6 +223,13 @@ CREATE INDEX IF NOT EXISTS idx_deliveries_due_unlocked ON deliveries(endpoint_id
   WHERE status IN ('pending', 'retrying') AND locked_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_deliveries_due_unlocked_retry ON deliveries(endpoint_id, next_retry_at, created_at)
   WHERE status IN ('pending', 'retrying') AND locked_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_deliveries_due_unlocked_effective ON deliveries(endpoint_id, COALESCE(next_retry_at, created_at), created_at)
+  WHERE status IN ('pending', 'retrying') AND locked_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_deliveries_queued_status ON deliveries(status, first_eligible_at, next_retry_at)
+  WHERE status IN ('pending', 'retrying');
+CREATE INDEX IF NOT EXISTS idx_deliveries_active_status ON deliveries(endpoint_id, status)
+  WHERE status IN ('pending', 'retrying', 'dead');
+CREATE INDEX IF NOT EXISTS idx_deliveries_created_status ON deliveries(created_at, status);
 CREATE INDEX IF NOT EXISTS idx_deliveries_endpoint_last_error ON deliveries(endpoint_id, completed_at DESC NULLS LAST, created_at DESC)
   WHERE last_error IS NOT NULL;
 

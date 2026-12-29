@@ -21,7 +21,7 @@ if ! printf '%s' "$uid$gid" | grep -Eq '^[0-9]+$'; then
 fi
 
 if [ "$(id -u)" != "0" ]; then
-  exec docker-entrypoint.sh postgres
+  exec docker-entrypoint.sh postgres "$@"
 fi
 
 has_id() {
@@ -44,4 +44,4 @@ chown -R "$uid:$gid" /var/lib/postgresql
 chown "$uid:$gid" /run/postgresql
 chmod 3777 /run/postgresql
 
-exec gosu "$uid:$gid" docker-entrypoint.sh postgres
+exec gosu "$uid:$gid" docker-entrypoint.sh postgres "$@"

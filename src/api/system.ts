@@ -1,4 +1,6 @@
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
+import { singleFlightTtl } from '../cache.js';
+import { readQueryWithTimeout } from '../db/query-timeout.js';
 import { firstEligibleDueSql, retryBackoffDueSql } from '../delivery/delay.js';
 import { isRedisConnected } from '../redis.js';
 import { systemState, type SystemStateSnapshot } from '../system-state.js';
@@ -140,6 +142,8 @@ export async function evaluateReadiness(fastify: FastifyInstance): Promise<Readi
   };
 }
 
+const SYSTEM_QUEUE_CACHE_TTL_MS = 5_000;
+
 async function buildSystemStatus(fastify: FastifyInstance) {
   const readiness = await evaluateReadiness(fastify);
   let queuedDeliveries = 0;
@@ -147,17 +151,29 @@ async function buildSystemStatus(fastify: FastifyInstance) {
 
   if (readiness.body.checks.postgres.ok && fastify.db) {
     try {
-      const res = await fastify.db.query<{ total_queued: number; due_now: number }>(
-        `SELECT
-           COUNT(*)::int AS total_queued,
-           COUNT(CASE WHEN ${firstEligibleDueSql('d', 'NOW()')} AND ${retryBackoffDueSql('d', 'NOW()')} THEN 1 END)::int AS due_now
-         FROM deliveries d
-         WHERE d.status IN ('pending', 'retrying')`,
+      const counts = await singleFlightTtl(
+        fastify.db,
+        'system:queue_counts',
+        SYSTEM_QUEUE_CACHE_TTL_MS,
+        async () => {
+          const res = await readQueryWithTimeout<{ total_queued: number; due_now: number }>(
+            fastify.db,
+            `SELECT
+               COUNT(*)::int AS total_queued,
+               COUNT(CASE WHEN ${firstEligibleDueSql('d', 'NOW()')} AND ${retryBackoffDueSql('d', 'NOW()')} THEN 1 END)::int AS due_now
+             FROM deliveries d
+             WHERE d.status IN ('pending', 'retrying')`,
+          );
+          return {
+            total_queued: res.rows[0]?.total_queued ?? 0,
+            due_now: res.rows[0]?.due_now ?? 0,
+          };
+        },
       );
-      queuedDeliveries = res.rows[0]?.total_queued ?? 0;
-      dueDeliveries = res.rows[0]?.due_now ?? 0;
+      queuedDeliveries = counts.total_queued;
+      dueDeliveries = counts.due_now;
     } catch {
-      // Non-fatal while DB is unhealthy
+      // Non-fatal while DB is unhealthy or query timed out
     }
   }
 

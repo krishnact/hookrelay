@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { readQueryWithTimeout } from './db/query-timeout.js';
 import { firstEligibleDueSql, retryBackoffDueSql } from './delivery/delay.js';
 import { getDeliverySettings } from './delivery/settings.js';
 import type { WalDiskSnapshot } from './ingestion/wal.js';
@@ -131,17 +132,20 @@ export async function renderPrometheusMetrics(ctx: MetricsSnapshotContext): Prom
   const dueSql = `${firstEligibleDueSql('d', 'NOW()')} AND ${retryBackoffDueSql('d', 'NOW()')}`;
 
   const [deliveryRes, countsRes, queueRes, workerRes] = await Promise.all([
-    ctx.db.query<{ status: string; count: string }>(
+    readQueryWithTimeout<{ status: string; count: string }>(
+      ctx.db,
       'SELECT status, COUNT(id)::text AS count FROM deliveries GROUP BY status',
     ),
-    ctx.db.query<{
+    readQueryWithTimeout<{
       events_stored: string;
       events_today: string;
       active_sources: string;
       active_endpoints: string;
       active_routers: string;
       open_circuits: string;
-    }>(`
+    }>(
+      ctx.db,
+      `
       SELECT
         (SELECT COUNT(id)::text FROM events) AS events_stored,
         (SELECT COUNT(id)::text FROM events WHERE received_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC')) AS events_today,
@@ -149,8 +153,9 @@ export async function renderPrometheusMetrics(ctx: MetricsSnapshotContext): Prom
         (SELECT COUNT(id)::text FROM endpoints WHERE active = 1) AS active_endpoints,
         (SELECT COUNT(id)::text FROM routers WHERE active = 1) AS active_routers,
         (SELECT COUNT(id)::text FROM endpoints WHERE circuit_state = 'open') AS open_circuits
-    `),
-    ctx.db.query<{
+    `,
+    ),
+    readQueryWithTimeout<{
       total_queued: string;
       due_now: string;
       deferred_future: string;
@@ -158,7 +163,9 @@ export async function renderPrometheusMetrics(ctx: MetricsSnapshotContext): Prom
       blocked_circuit_open: string;
       orphaned_endpoint: string;
       oldest_queued_age_seconds: string | null;
-    }>(`
+    }>(
+      ctx.db,
+      `
       SELECT
         COUNT(CASE WHEN d.status IN ('pending', 'retrying') THEN 1 END)::text AS total_queued,
         COUNT(CASE
@@ -180,14 +187,20 @@ export async function renderPrometheusMetrics(ctx: MetricsSnapshotContext): Prom
         EXTRACT(EPOCH FROM (NOW() - MIN(CASE WHEN d.status IN ('pending', 'retrying') THEN d.created_at END)))::text AS oldest_queued_age_seconds
       FROM deliveries d
       LEFT JOIN endpoints e ON d.endpoint_id = e.id
-    `, [circuitCutoff]),
-    ctx.db.query<{ pods: string; in_flight: string }>(`
+      WHERE d.status IN ('pending', 'retrying')
+    `,
+      [circuitCutoff],
+    ),
+    readQueryWithTimeout<{ pods: string; in_flight: string }>(
+      ctx.db,
+      `
       SELECT
         COUNT(*)::text AS pods,
         COALESCE(SUM(in_flight_count), 0)::text AS in_flight
       FROM worker_heartbeats
       WHERE last_seen_at > NOW() - INTERVAL '30 seconds'
-    `).catch(() => ({ rows: [{ pods: '0', in_flight: '0' }] })),
+    `,
+    ).catch(() => ({ rows: [{ pods: '0', in_flight: '0' }] })),
   ]);
 
   const statusCounts = new Map<string, number>([

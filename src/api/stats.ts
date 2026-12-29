@@ -1,5 +1,7 @@
 import type { FastifyPluginAsync, FastifyReply } from 'fastify';
 import type { Stats } from '../types/index.js';
+import { singleFlightTtl } from '../cache.js';
+import { readQueryWithTimeout } from '../db/query-timeout.js';
 import { requireWorkspace } from '../workspaces.js';
 import {
   appendTimeFilter,
@@ -46,110 +48,126 @@ export const statsRoutes: FastifyPluginAsync = async (fastify) => {
     if (!range) return;
 
     const todayStr = `${new Date().toISOString().split('T')[0]}T00:00:00.000Z`;
+    const cacheKey = `stats:${scopedWsId ?? '__all__'}:${todayStr}:${range.from ?? ''}:${range.to ?? ''}:${range.grain}`;
 
-    const eventParams: unknown[] = scopedWsId ? [todayStr, scopedWsId] : [todayStr];
-    const eventWhere = scopedWsId ? 'WHERE workspace_id = $2' : 'WHERE 1=1';
-    const eventTimeSql = appendTimeFilter('received_at', range, eventParams);
+    const stats: Stats = await singleFlightTtl(db, cacheKey, 5_000, async () => {
+      const eventParams: unknown[] = scopedWsId ? [todayStr, scopedWsId] : [todayStr];
+      const eventWhere = scopedWsId ? 'WHERE workspace_id = $2' : 'WHERE 1=1';
+      const eventTimeSql = appendTimeFilter('received_at', range, eventParams);
 
-    const deliveryParams: unknown[] = scopedWsId ? [scopedWsId] : [];
-    const deliveryWhere = scopedWsId ? 'WHERE e.workspace_id = $1' : 'WHERE 1=1';
-    const deliveryTimeSql = appendTimeFilter('d.created_at', range, deliveryParams);
+      const deliveryParams: unknown[] = scopedWsId ? [scopedWsId] : [];
+      const deliveryTimeSql = appendTimeFilter('d.created_at', range, deliveryParams);
 
-    const hourParams: unknown[] = scopedWsId ? [scopedWsId] : [];
-    const hourWhere = scopedWsId ? 'WHERE workspace_id = $1' : 'WHERE 1=1';
-    const hourTimeSql = chartWindowFilter('received_at', range, hourParams);
+      const hourParams: unknown[] = scopedWsId ? [scopedWsId] : [];
+      const hourWhere = scopedWsId ? 'WHERE workspace_id = $1' : 'WHERE 1=1';
+      const hourTimeSql = chartWindowFilter('received_at', range, hourParams);
 
-    const topSourceParams: unknown[] = scopedWsId ? [scopedWsId] : [];
-    const topSourceWhere = scopedWsId ? 'WHERE e.workspace_id = $1' : 'WHERE 1=1';
-    const topSourceTimeSql = appendTimeFilter('e.received_at', range, topSourceParams);
+      const topSourceParams: unknown[] = scopedWsId ? [scopedWsId] : [];
+      const topSourceWhere = scopedWsId ? 'WHERE e.workspace_id = $1' : 'WHERE 1=1';
+      const topSourceTimeSql = appendTimeFilter('e.received_at', range, topSourceParams);
 
-    const topTypeParams: unknown[] = scopedWsId ? [scopedWsId] : [];
-    const topTypeWhere = scopedWsId
-      ? 'WHERE workspace_id = $1 AND event_type IS NOT NULL'
-      : 'WHERE event_type IS NOT NULL';
-    const topTypeTimeSql = appendTimeFilter('received_at', range, topTypeParams);
+      const topTypeParams: unknown[] = scopedWsId ? [scopedWsId] : [];
+      const topTypeWhere = scopedWsId
+        ? 'WHERE workspace_id = $1 AND event_type IS NOT NULL'
+        : 'WHERE event_type IS NOT NULL';
+      const topTypeTimeSql = appendTimeFilter('received_at', range, topTypeParams);
 
-    const hourBucket = bucketSql('received_at', range.grain);
+      const hourBucket = bucketSql('received_at', range.grain);
 
-    const [eventCountsRes, deliveryRes, hoursRes, topSourcesRes, topTypesRes] = await Promise.all([
-      db.query<{ total: string; today: string }>(
-        `SELECT COUNT(id)::text AS total,
-                COUNT(CASE WHEN received_at >= $1::timestamptz THEN 1 END)::text AS today
-         FROM events
-         ${eventWhere}${eventTimeSql}`,
-        eventParams,
-      ),
-      db.query<{ status: string; count: string }>(
-        `SELECT d.status, COUNT(d.id)::text AS count
-         FROM deliveries d
-         JOIN events e ON e.id = d.event_id
-         ${deliveryWhere}${deliveryTimeSql}
-         GROUP BY d.status`,
-        deliveryParams,
-      ),
-      db.query<{ hour_bucket: string; count: string }>(
-        `SELECT ${hourBucket} AS hour_bucket,
-                COUNT(id)::text AS count
-         FROM events
-         ${hourWhere}${hourTimeSql}
-         GROUP BY hour_bucket
-         ORDER BY hour_bucket ASC`,
-        hourParams,
-      ),
-      db.query<{ name: string; count: string }>(
-        `SELECT s.name, COUNT(e.id)::text AS count
-         FROM events e JOIN sources s ON e.source_id = s.id
-         ${topSourceWhere}${topSourceTimeSql}
-         GROUP BY s.name
-         ORDER BY COUNT(e.id) DESC
-         LIMIT 5`,
-        topSourceParams,
-      ),
-      db.query<{ type: string; count: string }>(
-        `SELECT event_type AS type, COUNT(id)::text AS count
-         FROM events
-         ${topTypeWhere}${topTypeTimeSql}
-         GROUP BY event_type
-         ORDER BY COUNT(id) DESC
-         LIMIT 10`,
-        topTypeParams,
-      ),
-    ]);
+      const [eventCountsRes, deliveryRes, hoursRes, topSourcesRes, topTypesRes] = await Promise.all([
+        readQueryWithTimeout<{ total: string; today: string }>(
+          db,
+          `SELECT COUNT(id)::text AS total,
+                  COUNT(CASE WHEN received_at >= $1::timestamptz THEN 1 END)::text AS today
+           FROM events
+           ${eventWhere}${eventTimeSql}`,
+          eventParams,
+        ),
+        scopedWsId
+          ? readQueryWithTimeout<{ status: string; count: string }>(
+              db,
+              `SELECT d.status, COUNT(*)::text AS count
+               FROM deliveries d
+               JOIN events e ON e.id = d.event_id
+               WHERE e.workspace_id = $1${deliveryTimeSql}
+               GROUP BY d.status`,
+              deliveryParams,
+            )
+          : readQueryWithTimeout<{ status: string; count: string }>(
+              db,
+              `SELECT d.status, COUNT(*)::text AS count
+               FROM deliveries d
+               WHERE 1=1${deliveryTimeSql}
+               GROUP BY d.status`,
+              deliveryParams,
+            ),
+        readQueryWithTimeout<{ hour_bucket: string; count: string }>(
+          db,
+          `SELECT ${hourBucket} AS hour_bucket,
+                  COUNT(id)::text AS count
+           FROM events
+           ${hourWhere}${hourTimeSql}
+           GROUP BY hour_bucket
+           ORDER BY hour_bucket ASC`,
+          hourParams,
+        ),
+        readQueryWithTimeout<{ name: string; count: string }>(
+          db,
+          `SELECT s.name, COUNT(e.id)::text AS count
+           FROM events e JOIN sources s ON e.source_id = s.id
+           ${topSourceWhere}${topSourceTimeSql}
+           GROUP BY s.name
+           ORDER BY COUNT(e.id) DESC
+           LIMIT 5`,
+          topSourceParams,
+        ),
+        readQueryWithTimeout<{ type: string; count: string }>(
+          db,
+          `SELECT event_type AS type, COUNT(id)::text AS count
+           FROM events
+           ${topTypeWhere}${topTypeTimeSql}
+           GROUP BY event_type
+           ORDER BY COUNT(id) DESC
+           LIMIT 10`,
+          topTypeParams,
+        ),
+      ]);
 
-    const totalEvents = Number(eventCountsRes.rows[0]?.total ?? 0);
-    const eventsToday = Number(eventCountsRes.rows[0]?.today ?? 0);
+      const totalEvents = Number(eventCountsRes.rows[0]?.total ?? 0);
+      const eventsToday = Number(eventCountsRes.rows[0]?.today ?? 0);
 
-    let totalDeliveries = 0;
-    let successfulDeliveries = 0;
-    let failedDeliveries = 0;
-    let deadDeliveries = 0;
-    let pendingDeliveries = 0;
+      let totalDeliveries = 0;
+      let successfulDeliveries = 0;
+      let failedDeliveries = 0;
+      let deadDeliveries = 0;
+      let pendingDeliveries = 0;
 
-    for (const row of deliveryRes.rows) {
-      const c = Number(row.count);
-      totalDeliveries += c;
-      if (row.status === 'success') successfulDeliveries = c;
-      else if (row.status === 'failed' || row.status === 'retrying') failedDeliveries += c;
-      else if (row.status === 'dead') deadDeliveries = c;
-      else if (row.status === 'pending') pendingDeliveries = c;
-    }
+      for (const row of deliveryRes.rows) {
+        const c = Number(row.count);
+        totalDeliveries += c;
+        if (row.status === 'success') successfulDeliveries = c;
+        else if (row.status === 'failed' || row.status === 'retrying') failedDeliveries += c;
+        else if (row.status === 'dead') deadDeliveries = c;
+        else if (row.status === 'pending') pendingDeliveries = c;
+      }
 
-    const stats: Stats = {
-      total_events: totalEvents,
-      events_today: eventsToday,
-      total_deliveries: totalDeliveries,
-      successful_deliveries: successfulDeliveries,
-      failed_deliveries: failedDeliveries,
-      dead_deliveries: deadDeliveries,
-      pending_deliveries: pendingDeliveries,
-      success_rate: calcSuccessRate(successfulDeliveries, failedDeliveries, deadDeliveries),
-      events_per_hour: fillBuckets(buildEmptyBuckets(range), hoursRes.rows),
-      top_sources: topSourcesRes.rows.map((r) => ({ name: r.name, count: Number(r.count) })),
-      top_event_types: topTypesRes.rows.map((r) => ({ type: r.type, count: Number(r.count) })),
-      range_from: range.from,
-      range_to: range.to,
-      bucket: range.grain,
-    };
+      return {
+        total_events: totalEvents,
+        events_today: eventsToday,
+        total_deliveries: totalDeliveries,
+        successful_deliveries: successfulDeliveries,
+        failed_deliveries: failedDeliveries,
+        dead_deliveries: deadDeliveries,
+        pending_deliveries: pendingDeliveries,
+        success_rate: calcSuccessRate(successfulDeliveries, failedDeliveries, deadDeliveries),
+        events_per_hour: fillBuckets(buildEmptyBuckets(range), hoursRes.rows),
+        top_sources: topSourcesRes.rows.map((r) => ({ name: r.name, count: Number(r.count) })),
+        top_event_types: topTypesRes.rows.map((r) => ({ type: r.type, count: Number(r.count) })),
+        range_from: range.from,
+        range_to: range.to,
+        bucket: range.grain,
+      };
+    });
 
     return stats;
   });

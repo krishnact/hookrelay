@@ -161,3 +161,89 @@ export function getL1CacheEntry<T>(key: string): { hit: true; value: T } | { hit
 export function setL1CacheEntry(key: string, value: unknown, ttlMs: number, maxEntries = DEFAULT_MAX_L1_ENTRIES): void {
   setL1(key, value, ttlMs, maxEntries);
 }
+
+interface SingleFlightEntry<T> {
+  hasValue: boolean;
+  value?: T;
+  expiresAt: number;
+  pending?: Promise<T>;
+}
+
+const singleFlightStores = new WeakMap<object, Map<string, SingleFlightEntry<unknown>>>();
+
+function getSingleFlightStore(scope: object): Map<string, SingleFlightEntry<unknown>> {
+  let store = singleFlightStores.get(scope);
+  if (!store) {
+    store = new Map();
+    singleFlightStores.set(scope, store);
+  }
+  return store;
+}
+
+/**
+ * Per-scope (e.g. per db pool) single-flight + short TTL cache.
+ * Coalesces concurrent callers onto one in-flight query and caches successes briefly
+ * so overlapping dashboard/status polls never stack against PostgreSQL.
+ */
+export async function singleFlightTtl<T>(
+  scope: object,
+  key: string,
+  ttlMs: number,
+  loader: () => Promise<T>,
+  maxEntries = 500,
+): Promise<T> {
+  const store = getSingleFlightStore(scope);
+  const now = Date.now();
+  const existing = store.get(key) as SingleFlightEntry<T> | undefined;
+
+  if (existing?.hasValue && existing.expiresAt > now) {
+    store.delete(key);
+    store.set(key, existing as SingleFlightEntry<unknown>);
+    return existing.value as T;
+  }
+
+  if (existing?.pending) {
+    return existing.pending;
+  }
+
+  const pending = loader().then(
+    (value) => {
+      if (ttlMs > 0) {
+        if (store.has(key)) store.delete(key);
+        while (store.size >= maxEntries) {
+          const oldest = store.keys().next().value;
+          if (oldest === undefined) break;
+          store.delete(oldest);
+        }
+        store.set(key, { hasValue: true, value, expiresAt: Date.now() + ttlMs });
+      } else {
+        store.delete(key);
+      }
+      return value;
+    },
+    (err) => {
+      const current = store.get(key);
+      if (current?.pending === pending) {
+        store.delete(key);
+      }
+      throw err;
+    },
+  );
+
+  store.set(key, {
+    hasValue: false,
+    expiresAt: 0,
+    pending: pending as Promise<unknown>,
+  });
+  return pending;
+}
+
+export function invalidateSingleFlightByPrefix(scope: object, prefix: string): void {
+  const store = singleFlightStores.get(scope);
+  if (!store) return;
+  for (const key of store.keys()) {
+    if (key.startsWith(prefix)) {
+      store.delete(key);
+    }
+  }
+}

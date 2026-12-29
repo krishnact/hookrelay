@@ -198,6 +198,8 @@ export default function App() {
   const eventPageSizeRef = useRef(eventPageSize);
   const filtersRef = useRef(filters);
   const timeRangeRef = useRef(timeRange);
+  const sharedLoadInFlightRef = useRef(false);
+  const sharedLoadQueuedRef = useRef(false);
   pageRef.current = page;
   eventPageSizeRef.current = eventPageSize;
   filtersRef.current = filters;
@@ -222,6 +224,11 @@ export default function App() {
   }, []);
 
   const loadSharedData = useCallback(async () => {
+    if (sharedLoadInFlightRef.current) {
+      sharedLoadQueuedRef.current = true;
+      return;
+    }
+    sharedLoadInFlightRef.current = true;
     try {
       const rangeQuery = timeRangeQuery(timeRangeRef.current);
       if (rangeQuery.from && rangeQuery.to && Date.parse(rangeQuery.from) > Date.parse(rangeQuery.to)) {
@@ -239,6 +246,12 @@ export default function App() {
       if (sysRes) setSystemStatus(sysRes);
     } catch (err) {
       console.error('Failed to load dashboard context data:', err);
+    } finally {
+      sharedLoadInFlightRef.current = false;
+      if (sharedLoadQueuedRef.current) {
+        sharedLoadQueuedRef.current = false;
+        void loadSharedData();
+      }
     }
   }, []);
 

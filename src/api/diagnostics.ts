@@ -1,4 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
+import { invalidateSingleFlightByPrefix, singleFlightTtl } from '../cache.js';
+import { readQueryWithTimeout } from '../db/query-timeout.js';
 import { firstEligibleDueSql, nextGateSql, retryBackoffDueSql } from '../delivery/delay.js';
 import { getDeliverySettings } from '../delivery/settings.js';
 import { deliveryEvents } from '../delivery/worker.js';
@@ -18,19 +20,81 @@ export const diagnosticsRoutes: FastifyPluginAsync = async (fastify) => {
     const workerDiag = fastify.getWorkerDiagnostics();
 
     const isSiteAdmin = Boolean(request.authUser?.is_site_admin_org);
-    // Live worker pods (embedded + standalone containers) — visible only to Site Admin.
-    const podsRes = isSiteAdmin
-      ? await db
-          .query(
+    const cacheKey = `diagnostics:${ws.id}:${isSiteAdmin ? 'admin' : 'user'}`;
+
+    const dbSnapshot = await singleFlightTtl(db, cacheKey, 5_000, async () => {
+      // Live worker pods (embedded + standalone containers) — visible only to Site Admin.
+      const podsRes = isSiteAdmin
+        ? await readQueryWithTimeout(
+            db,
             `SELECT worker_id, hostname, pid, concurrency, in_flight_count,
                     total_dispatched::text, total_completed::text, total_errors::text,
                     last_error, started_at, last_seen_at
              FROM worker_heartbeats
              WHERE last_seen_at > NOW() - INTERVAL '30 seconds'
              ORDER BY last_seen_at DESC`,
-          )
-          .catch(() => ({ rows: [] as any[] }))
-      : { rows: [] as any[] };
+          ).catch(() => ({ rows: [] as any[] }))
+        : { rows: [] as any[] };
+
+      const [summaryRes, endpointsRes] = await Promise.all([
+        readQueryWithTimeout(
+          db,
+          `SELECT
+             COUNT(CASE WHEN d.status IN ('pending', 'retrying') THEN 1 END)::int AS total_queued,
+             COUNT(CASE WHEN d.status = 'dead' THEN 1 END)::int AS dead,
+             COUNT(CASE WHEN d.status IN ('pending', 'retrying') AND e.id IS NULL THEN 1 END)::int AS orphaned_endpoint,
+             COUNT(CASE WHEN d.status IN ('pending', 'retrying') AND e.id IS NOT NULL AND e.active = 0 THEN 1 END)::int AS blocked_endpoint_inactive,
+             COUNT(CASE
+               WHEN d.status IN ('pending', 'retrying') AND e.id IS NOT NULL AND e.active = 1
+                 AND e.circuit_state = 'open' AND e.circuit_last_failure_at IS NOT NULL AND e.circuit_last_failure_at > $1::timestamptz THEN 1
+             END)::int AS blocked_circuit_open,
+             COUNT(CASE
+               WHEN d.status IN ('pending', 'retrying') AND e.id IS NOT NULL AND e.active = 1
+                 AND (e.circuit_state != 'open' OR e.circuit_last_failure_at IS NULL OR e.circuit_last_failure_at <= $1::timestamptz)
+                 AND NOT (${firstEligibleDueSql('d', '$2::timestamptz')} AND ${retryBackoffDueSql('d', '$2::timestamptz')}) THEN 1
+             END)::int AS deferred_future,
+             COUNT(CASE
+               WHEN d.status IN ('pending', 'retrying') AND e.id IS NOT NULL AND e.active = 1
+                 AND (e.circuit_state != 'open' OR e.circuit_last_failure_at IS NULL OR e.circuit_last_failure_at <= $1::timestamptz)
+                 AND ${firstEligibleDueSql('d', '$2::timestamptz')}
+                 AND ${retryBackoffDueSql('d', '$2::timestamptz')} THEN 1
+             END)::int AS due_now,
+             MIN(${nextGateSql('d', '$2::timestamptz')}) AS earliest_next_retry_at
+           FROM deliveries d
+           LEFT JOIN endpoints e ON d.endpoint_id = e.id
+           LEFT JOIN events ev ON d.event_id = ev.id
+           WHERE d.status IN ('pending', 'retrying', 'dead')
+             AND COALESCE(ev.workspace_id, e.workspace_id) = $3`,
+          [circuitCutoff, nowIso, ws.id],
+        ),
+        readQueryWithTimeout(
+          db,
+          `SELECT
+             e.id, e.url, e.name, e.notes, e.active, e.circuit_state, e.circuit_failure_count,
+             e.circuit_last_failure_at, e.rate_limit_count, e.rate_limit_window_sec,
+             e.max_in_flight, e.initial_delay_ms, e.drain_policy, e.batch_size, e.batch_window_ms,
+             COUNT(CASE WHEN d.status = 'pending' THEN 1 END)::int AS pending_count,
+             COUNT(CASE WHEN d.status = 'retrying' THEN 1 END)::int AS retrying_count,
+             COUNT(CASE WHEN d.status = 'dead' THEN 1 END)::int AS dead_count,
+             COUNT(CASE WHEN d.status IN ('pending', 'retrying') AND ${firstEligibleDueSql('d', '$1::timestamptz')} AND ${retryBackoffDueSql('d', '$1::timestamptz')} THEN 1 END)::int AS due_now_count,
+             COUNT(CASE WHEN d.status IN ('pending', 'retrying') AND NOT (${firstEligibleDueSql('d', '$1::timestamptz')} AND ${retryBackoffDueSql('d', '$1::timestamptz')}) THEN 1 END)::int AS deferred_count,
+             MIN(${nextGateSql('d', '$1::timestamptz')}) AS next_eligible_at,
+             (SELECT d2.last_error FROM deliveries d2 WHERE d2.endpoint_id = e.id AND d2.last_error IS NOT NULL ORDER BY COALESCE(d2.completed_at, d2.created_at) DESC LIMIT 1) AS last_error
+           FROM endpoints e
+           LEFT JOIN deliveries d ON d.endpoint_id = e.id AND d.status IN ('pending', 'retrying', 'dead')
+           WHERE e.workspace_id = $2
+           GROUP BY e.id
+           ORDER BY (COUNT(CASE WHEN d.status IN ('pending', 'retrying') THEN 1 END)) DESC,
+                    COUNT(CASE WHEN d.status = 'dead' THEN 1 END) DESC,
+                    e.url ASC`,
+          [nowIso, ws.id],
+        ),
+      ]);
+
+      return { podsRes, summaryRes, endpointsRes };
+    });
+
+    const { podsRes, summaryRes, endpointsRes } = dbSnapshot;
 
     const workerPods = podsRes.rows.map((p: any) => ({
       worker_id: p.worker_id,
@@ -68,58 +132,6 @@ export const diagnosticsRoutes: FastifyPluginAsync = async (fastify) => {
             ...workerDiag,
             mode: workerDiag.running ? 'embedded' : 'stopped',
           };
-
-    const [summaryRes, endpointsRes] = await Promise.all([
-      db.query(
-        `SELECT
-           COUNT(CASE WHEN d.status IN ('pending', 'retrying') THEN 1 END)::int AS total_queued,
-           COUNT(CASE WHEN d.status = 'dead' THEN 1 END)::int AS dead,
-           COUNT(CASE WHEN d.status IN ('pending', 'retrying') AND e.id IS NULL THEN 1 END)::int AS orphaned_endpoint,
-           COUNT(CASE WHEN d.status IN ('pending', 'retrying') AND e.id IS NOT NULL AND e.active = 0 THEN 1 END)::int AS blocked_endpoint_inactive,
-           COUNT(CASE
-             WHEN d.status IN ('pending', 'retrying') AND e.id IS NOT NULL AND e.active = 1
-               AND e.circuit_state = 'open' AND e.circuit_last_failure_at IS NOT NULL AND e.circuit_last_failure_at > $1::timestamptz THEN 1
-           END)::int AS blocked_circuit_open,
-           COUNT(CASE
-             WHEN d.status IN ('pending', 'retrying') AND e.id IS NOT NULL AND e.active = 1
-               AND (e.circuit_state != 'open' OR e.circuit_last_failure_at IS NULL OR e.circuit_last_failure_at <= $1::timestamptz)
-               AND NOT (${firstEligibleDueSql('d', '$2::timestamptz')} AND ${retryBackoffDueSql('d', '$2::timestamptz')}) THEN 1
-           END)::int AS deferred_future,
-           COUNT(CASE
-             WHEN d.status IN ('pending', 'retrying') AND e.id IS NOT NULL AND e.active = 1
-               AND (e.circuit_state != 'open' OR e.circuit_last_failure_at IS NULL OR e.circuit_last_failure_at <= $1::timestamptz)
-               AND ${firstEligibleDueSql('d', '$2::timestamptz')}
-               AND ${retryBackoffDueSql('d', '$2::timestamptz')} THEN 1
-           END)::int AS due_now,
-           MIN(${nextGateSql('d', '$2::timestamptz')}) AS earliest_next_retry_at
-         FROM deliveries d
-         LEFT JOIN endpoints e ON d.endpoint_id = e.id
-         LEFT JOIN events ev ON d.event_id = ev.id
-         WHERE COALESCE(ev.workspace_id, e.workspace_id) = $3`,
-        [circuitCutoff, nowIso, ws.id],
-      ),
-      db.query(
-        `SELECT
-           e.id, e.url, e.name, e.notes, e.active, e.circuit_state, e.circuit_failure_count,
-           e.circuit_last_failure_at, e.rate_limit_count, e.rate_limit_window_sec,
-           e.max_in_flight, e.initial_delay_ms, e.drain_policy, e.batch_size, e.batch_window_ms,
-           COUNT(CASE WHEN d.status = 'pending' THEN 1 END)::int AS pending_count,
-           COUNT(CASE WHEN d.status = 'retrying' THEN 1 END)::int AS retrying_count,
-           COUNT(CASE WHEN d.status = 'dead' THEN 1 END)::int AS dead_count,
-           COUNT(CASE WHEN d.status IN ('pending', 'retrying') AND ${firstEligibleDueSql('d', '$1::timestamptz')} AND ${retryBackoffDueSql('d', '$1::timestamptz')} THEN 1 END)::int AS due_now_count,
-           COUNT(CASE WHEN d.status IN ('pending', 'retrying') AND NOT (${firstEligibleDueSql('d', '$1::timestamptz')} AND ${retryBackoffDueSql('d', '$1::timestamptz')}) THEN 1 END)::int AS deferred_count,
-           MIN(${nextGateSql('d', '$1::timestamptz')}) AS next_eligible_at,
-           (SELECT d2.last_error FROM deliveries d2 WHERE d2.endpoint_id = e.id AND d2.last_error IS NOT NULL ORDER BY COALESCE(d2.completed_at, d2.created_at) DESC LIMIT 1) AS last_error
-         FROM endpoints e
-         LEFT JOIN deliveries d ON d.endpoint_id = e.id
-         WHERE e.workspace_id = $2
-         GROUP BY e.id
-         ORDER BY (COUNT(CASE WHEN d.status IN ('pending', 'retrying') THEN 1 END)) DESC,
-                  COUNT(CASE WHEN d.status = 'dead' THEN 1 END) DESC,
-                  e.url ASC`,
-        [nowIso, ws.id],
-      ),
-    ]);
 
     const summary = summaryRes.rows[0];
     if (summary.earliest_next_retry_at instanceof Date) {
@@ -215,6 +227,7 @@ export const diagnosticsRoutes: FastifyPluginAsync = async (fastify) => {
   });
 
   fastify.post('/wake', async () => {
+    invalidateSingleFlightByPrefix(db, 'diagnostics:');
     const result = await fastify.forceWakeWorker();
     deliveryEvents.emit('queue:wake');
     await db.query("SELECT pg_notify('hookrelay_queue_wake', 'manual')").catch(() => {});
@@ -236,6 +249,7 @@ export const diagnosticsRoutes: FastifyPluginAsync = async (fastify) => {
       return reply.status(404).send({ error: 'Endpoint not found' });
     }
 
+    invalidateSingleFlightByPrefix(db, 'diagnostics:');
     const result = await fastify.forceWakeWorker();
     deliveryEvents.emit('queue:wake');
     await db.query("SELECT pg_notify('hookrelay_queue_wake', 'reset-circuit')").catch(() => {});
@@ -258,6 +272,8 @@ export const diagnosticsRoutes: FastifyPluginAsync = async (fastify) => {
              AND (next_retry_at IS NOT NULL OR first_eligible_at IS NOT NULL)`,
         );
 
+    invalidateSingleFlightByPrefix(db, 'diagnostics:');
+    invalidateSingleFlightByPrefix(db, 'system:queue_counts');
     const result = await fastify.forceWakeWorker();
     deliveryEvents.emit('queue:wake');
     await db.query("SELECT pg_notify('hookrelay_queue_wake', 'release-deferred')").catch(() => {});

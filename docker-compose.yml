@@ -3,6 +3,7 @@ services:
     image: postgres:19
     # Root only long enough for scripts/postgres-as-user.sh to drop to PUID:PGID.
     user: "0:0"
+    shm_size: ${POSTGRES_SHM_SIZE:-256mb}
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-hookrelay}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hookrelay}
@@ -10,6 +11,26 @@ services:
       HOST_UID: ${PUID:-1000}
       HOST_GID: ${PGID:-1000}
     entrypoint: ["/bin/sh", "/usr/local/bin/postgres-as-user.sh"]
+    # Defaults tuned for an ~8 GB RAM VM to avoid BufferMapping contention and disk read storms.
+    command:
+      - "-c"
+      - "shared_buffers=${POSTGRES_SHARED_BUFFERS:-2GB}"
+      - "-c"
+      - "effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-6GB}"
+      - "-c"
+      - "work_mem=${POSTGRES_WORK_MEM:-16MB}"
+      - "-c"
+      - "maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-256MB}"
+      - "-c"
+      - "random_page_cost=${POSTGRES_RANDOM_PAGE_COST:-1.1}"
+      - "-c"
+      - "checkpoint_completion_target=0.9"
+      - "-c"
+      - "max_wal_size=${POSTGRES_MAX_WAL_SIZE:-2GB}"
+      - "-c"
+      - "max_parallel_workers_per_gather=${POSTGRES_MAX_PARALLEL_WORKERS_PER_GATHER:-1}"
+      - "-c"
+      - "max_parallel_workers=${POSTGRES_MAX_PARALLEL_WORKERS:-2}"
     volumes:
       - ${DATA_DIR:-./data}/postgres:/var/lib/postgresql
       - ./scripts/postgres-as-user.sh:/usr/local/bin/postgres-as-user.sh:ro
