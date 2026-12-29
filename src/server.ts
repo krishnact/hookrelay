@@ -20,6 +20,8 @@ import { authorizeMetricsRequest } from './metrics-auth.js';
 import { inspectWalDirectory } from './ingestion/wal.js';
 import { startSsePgListener, stopSsePgListener } from './api/sse.js';
 import { evaluateReadiness } from './api/system.js';
+import { systemState } from './system-state.js';
+import { initRecoverySync, isRecoveryAllowedPath } from './recovery-mode.js';
 import {
   initRuntimeLimits,
   runtimeLimitsEvents,
@@ -80,7 +82,29 @@ export async function createServer(config: HookRelayConfig) {
   };
   runtimeLimitsEvents.on('limits:updated', onLimitsUpdated);
   webhookSpool.setRateLimiter(rateLimiter);
-  webhookSpool.start();
+
+  const stopRecoverySync = await initRecoverySync({
+    logPrefix: 'hookrelay',
+    onModeChange: (snap) => {
+      if (snap.mode === 'recovery') {
+        webhookSpool.stop();
+        cronScheduler.stop();
+        retentionCleaner.stop();
+        app.log.warn({ reason: snap.reason }, '[hookrelay] Recovery mode active: spool/cron/retention paused');
+      } else if (snap.mode === 'up') {
+        webhookSpool.start();
+        cronScheduler.start();
+        void retentionCleaner.start().catch(() => {});
+        app.log.info('[hookrelay] Recovery mode cleared: spool/cron/retention resumed');
+      }
+    },
+  });
+
+  if (!systemState.isRecovery()) {
+    webhookSpool.start();
+  } else {
+    console.warn('[hookrelay] Starting in recovery mode; spool/cron/retention paused.');
+  }
 
   app.decorate('hookrelayConfig', config);
   app.decorate('db', db);
@@ -112,6 +136,7 @@ export async function createServer(config: HookRelayConfig) {
 
   app.addHook('onClose', async () => {
     runtimeLimitsEvents.off('limits:updated', onLimitsUpdated);
+    await stopRecoverySync();
     webhookSpool.stop();
     cronScheduler.stop();
     retentionCleaner.stop();
@@ -121,6 +146,22 @@ export async function createServer(config: HookRelayConfig) {
   });
 
   await startSsePgListener(resolveDatabaseUrl(config));
+
+  // ─── Recovery Mode Guard (blocks non-essential APIs before hitting DB) ──
+  app.addHook('onRequest', async (request, reply) => {
+    if (!systemState.isRecovery()) return;
+    if (isRecoveryAllowedPath(request.method, request.url)) return;
+    const snap = systemState.getState();
+    return reply
+      .header('Retry-After', '5')
+      .header('Cache-Control', 'no-store')
+      .status(503)
+      .send({
+        error: 'System is in recovery mode. Non-essential APIs are temporarily paused.',
+        mode: 'recovery',
+        reason: snap.reason,
+      });
+  });
 
   // ─── Web UI Authentication & RBAC ─────────────────────
   const authConfig = loadAuthConfig();

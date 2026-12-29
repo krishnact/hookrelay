@@ -6,7 +6,7 @@ import { closeDatabase } from './db/connection.js';
 import { closeRedis } from './redis.js';
 import { runStandaloneWorker } from './worker-main.js';
 import { runStandaloneIngest } from './ingest-main.js';
-import { systemState } from './system-state.js';
+import { systemState, systemStateEvents } from './system-state.js';
 import { getLiveRuntimeLimits } from './runtime-limits.js';
 
 const program = new Command();
@@ -44,12 +44,25 @@ program
         options.worker !== false && process.env.HOOKRELAY_EMBED_WORKER !== 'false';
 
       let worker: DeliveryWorker | null = null;
+      const onEmbeddedModeChange = (snap: { mode: string }) => {
+        if (!worker) return;
+        if (snap.mode === 'recovery') {
+          void worker.pauseForRecovery();
+        } else if (snap.mode === 'up') {
+          void worker.start().catch(() => {});
+        }
+      };
       if (embedWorker) {
         worker = new DeliveryWorker(config, app.rateLimiter);
         app.getInFlightCount = () => worker!.inFlightCount;
         app.getWorkerDiagnostics = () => worker!.getDiagnostics();
         app.forceWakeWorker = () => worker!.forceWake();
-        await worker.start();
+        systemStateEvents.on('mode:changed', onEmbeddedModeChange);
+        if (!systemState.isRecovery()) {
+          await worker.start();
+        } else {
+          console.warn('[hookrelay] Embedded worker paused (recovery mode active)');
+        }
       } else {
         console.log('[hookrelay] Embedded worker disabled (expecting external `hookrelay worker` pods)');
         app.forceWakeWorker = async () => {
@@ -58,8 +71,10 @@ program
         };
       }
 
-      await app.retentionCleaner.start();
-      app.cronScheduler.start();
+      if (!systemState.isRecovery()) {
+        await app.retentionCleaner.start();
+        app.cronScheduler.start();
+      }
 
       let shuttingDown = false;
       const shutdown = async (signal: string) => {
@@ -86,6 +101,7 @@ program
         }
 
         // 3. Stop background schedulers so no new jobs start
+        systemStateEvents.off('mode:changed', onEmbeddedModeChange);
         app.cronScheduler.stop();
         app.retentionCleaner.stop();
 

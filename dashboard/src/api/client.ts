@@ -61,6 +61,11 @@ export function setUnauthorizedHandler(fn: (() => void) | null): void {
   unauthorizedHandler = fn;
 }
 
+let recoveryModeHandler: ((reason?: string | null) => void) | null = null;
+export function setRecoveryModeHandler(fn: ((reason?: string | null) => void) | null): void {
+  recoveryModeHandler = fn;
+}
+
 async function request(path: string, options: RequestInit = {}) {
   const prefix = (import.meta as any).env.DEV ? 'http://localhost:9090' : '';
   const isWriteMethod = options.method === 'POST' || options.method === 'PUT';
@@ -89,6 +94,9 @@ async function request(path: string, options: RequestInit = {}) {
 
   if (!response.ok) {
     const err = await response.json().catch(() => ({ error: 'Unknown API error' }));
+    if (response.status === 503 && err?.mode === 'recovery') {
+      recoveryModeHandler?.(err.reason ?? null);
+    }
     throw new Error(err.error || `HTTP ${response.status}`);
   }
 
@@ -339,6 +347,17 @@ export const api = {
       body: JSON.stringify(reason ? { reason } : {}),
     }),
   resumeSystem: () => request('/api/system/resume', { method: 'POST' }),
+  setRecoveryMode: (enabled: boolean, reason?: string) =>
+    request('/api/system/recovery', {
+      method: 'POST',
+      body: JSON.stringify(reason ? { enabled, reason } : { enabled }),
+    }),
+  getRecoveryPgActivity: () => request('/api/system/recovery/pg-activity'),
+  cancelRecoveryPgQuery: (payload: { pid?: number; cancel_all_reads?: boolean; force_terminate?: boolean }) =>
+    request('/api/system/recovery/pg-cancel', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   clearRejectedSpool: () => request('/api/system/spool/clear-rejected', { method: 'POST' }),
   emptyRecycleBin: () =>
     request('/api/system/spool/empty-recycle-bin', {

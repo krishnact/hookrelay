@@ -319,6 +319,7 @@ export class DeliveryWorker {
     await this.startPgListener();
     await this.startRedisWakeSubscriber();
     await this.reportHeartbeat();
+    if (this.heartbeatIntervalId) clearInterval(this.heartbeatIntervalId);
     this.heartbeatIntervalId = setInterval(() => {
       void this.reportHeartbeat();
     }, 10_000);
@@ -428,6 +429,18 @@ export class DeliveryWorker {
       await sub.quit().catch(() => {
         sub.disconnect();
       });
+    }
+  }
+
+  /**
+   * Pause all queue polling, listeners, and heartbeat DB writes during recovery mode
+   * while letting any currently in-flight HTTP requests finish normally.
+   */
+  async pauseForRecovery(): Promise<void> {
+    await this.stopScheduling();
+    if (this.heartbeatIntervalId) {
+      clearInterval(this.heartbeatIntervalId);
+      this.heartbeatIntervalId = null;
     }
   }
 

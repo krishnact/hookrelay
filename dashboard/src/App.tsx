@@ -24,6 +24,7 @@ import { SiteAdminConsole } from './components/SiteAdminConsole.tsx';
 import { Analytics } from './components/Analytics.tsx';
 import { LoginPage } from './components/LoginPage.tsx';
 import { InviteAcceptPage } from './components/InviteAcceptPage.tsx';
+import { RecoveryConsole } from './components/RecoveryConsole.tsx';
 import type { AuthUserInfo } from './components/AccountSettings.tsx';
 import type { WorkspaceSummary } from './components/WorkspaceSettings.tsx';
 import {
@@ -31,6 +32,7 @@ import {
   connectSSE,
   getActiveWorkspace,
   setActiveWorkspace,
+  setRecoveryModeHandler,
   setUnauthorizedHandler,
 } from './api/client.ts';
 import {
@@ -298,29 +300,54 @@ export default function App() {
       setCurrentUser(null);
       setAuthEnabled(true);
     });
+    setRecoveryModeHandler((reason) => {
+      setSystemStatus((prev: any) => ({
+        ...(prev ?? {}),
+        ready: false,
+        status: 'recovery',
+        system: {
+          ...(prev?.system ?? {}),
+          mode: 'recovery',
+          accepting_traffic: false,
+          recovery_mode: true,
+          reason: reason ?? prev?.system?.reason ?? 'Recovery mode enabled',
+        },
+      }));
+    });
     void checkAuth();
-    return () => setUnauthorizedHandler(null);
+    return () => {
+      setUnauthorizedHandler(null);
+      setRecoveryModeHandler(null);
+    };
   }, [checkAuth]);
 
   const isAuthenticated = authChecked && (!authEnabled || Boolean(currentUser));
+  const isRecoveryMode = systemStatus?.system?.mode === 'recovery';
 
   useEffect(() => {
     if (!isAuthenticated) return;
+    api.getSystemStatus().then((status) => {
+      if (status) setSystemStatus(status);
+    }).catch(() => {});
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (!isAuthenticated || isRecoveryMode) return;
     void loadWorkspaces();
-  }, [isAuthenticated, loadWorkspaces]);
+  }, [isAuthenticated, isRecoveryMode, loadWorkspaces]);
 
   useEffect(() => {
-    if (!isAuthenticated) return;
+    if (!isAuthenticated || isRecoveryMode) return;
     loadSharedData();
-  }, [isAuthenticated, activeWorkspaceSlug, loadSharedData, timeRange]);
+  }, [isAuthenticated, isRecoveryMode, activeWorkspaceSlug, loadSharedData, timeRange]);
 
   useEffect(() => {
-    if (!isAuthenticated) return;
+    if (!isAuthenticated || isRecoveryMode) return;
     loadEvents(page, filters, eventPageSize);
-  }, [isAuthenticated, activeWorkspaceSlug, page, eventPageSize, filters, loadEvents, timeRange]);
+  }, [isAuthenticated, isRecoveryMode, activeWorkspaceSlug, page, eventPageSize, filters, loadEvents, timeRange]);
 
   useEffect(() => {
-    if (!isAuthenticated || updatesPaused) {
+    if (!isAuthenticated || isRecoveryMode || updatesPaused) {
       setSseConnected(false);
       return;
     }
@@ -379,7 +406,7 @@ export default function App() {
       disconnect();
       setSseConnected(false);
     };
-  }, [isAuthenticated, updatesPaused, activeWorkspaceSlug, loadSharedData, loadEvents]);
+  }, [isAuthenticated, isRecoveryMode, updatesPaused, activeWorkspaceSlug, loadSharedData, loadEvents]);
 
   const resetEventFilters = useCallback(() => {
     const resolved = resolveTimeRange(timeRangeRef.current);
@@ -566,6 +593,22 @@ export default function App() {
 
   if (authEnabled && !currentUser) {
     return <LoginPage onSuccess={handleLoginSuccess} />;
+  }
+
+  if (isRecoveryMode) {
+    return (
+      <RecoveryConsole
+        systemStatus={systemStatus}
+        onStatusChange={setSystemStatus}
+        onExited={(next) => {
+          setSystemStatus(next);
+          void loadSharedData();
+          void loadEvents();
+        }}
+        onLogout={authEnabled ? handleLogout : undefined}
+        currentUsername={currentUser?.username ?? null}
+      />
+    );
   }
 
   const endpointFormKey = !selectedEventId && currentPage === 'endpoints' ? subTab : null;

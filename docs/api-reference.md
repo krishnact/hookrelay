@@ -24,11 +24,16 @@ Accepted token headers: `Authorization: Bearer <token>`, `X-API-Key: <token>`, o
 | `GET` | `/healthz` | Public | Liveness probe (always `200` while process is alive) |
 | `GET` | `/readyz` | Public | Readiness probe for Caddy / K8s (`200` when `up` + PostgreSQL healthy + Redis connected, `503` otherwise) |
 | `GET` | `/api/health` | Public | Detailed readiness check including `checks.postgres`, `checks.redis`, `checks.spool`, and `rate_limiter` (`200` or `503`) |
-| `GET` | `/api/system/status` | Session/Basic | System mode (`up` / `draining` / `shutting_down`), dependency checks, spool & queue counts (always `200`) |
+| `GET` | `/api/system/status` | Session/Basic | System mode (`up` / `draining` / `recovery` / `shutting_down`), dependency checks, spool & queue counts (always `200`; skips DB queue counts in `recovery` mode) |
 | `POST` | `/api/system/drain` | Admin | Mark instance down (`{ "reason": "maintenance" }`); health & ingestion immediately return `503` |
-| `POST` | `/api/system/resume` | Admin | Resume accepting traffic (`409` if shutting down) |
+| `POST` | `/api/system/resume` | Admin | Resume accepting traffic (`409` if shutting down or if `HOOKRELAY_RECOVERY_MODE=true`) |
+| `POST` | `/api/system/recovery` | Site Admin | Enable/disable global Recovery Mode (`{ "enabled": true, "reason": "..." }`); broadcasts via Redis so `ingest` switches to append-only WAL, `worker` pauses queue claims, and non-essential APIs return `503` |
+| `GET` | `/api/system/recovery/pg-activity` | Site Admin | Read-only `pg_stat_activity` snapshot for active/in-transaction client backends (`4s` `statement_timeout`) |
+| `POST` | `/api/system/recovery/pg-cancel` | Site Admin | Signal active client backends (`{ "pid": 123 }` or `{ "cancel_all_reads": true }`); uses `pg_cancel_backend` by default, or `pg_terminate_backend` only with `{ "force_terminate": true }`. `cancel_all_reads` matches only `SELECT`/`WITH` and excludes writes |
 | `POST` | `/api/system/spool/clear-rejected` | Admin | Move rejected spool files into `spool/recycle-bin` in a bounded non-blocking batch (up to 5,000 per call; preserves payloads) |
 | `POST` | `/api/system/spool/empty-recycle-bin` | Admin | Permanently delete files from `spool/recycle-bin` (requires `{ "confirm": true }`, up to 5,000 per call) |
+
+During **Recovery Mode**, `hookrelay` returns `503` (`mode: "recovery"`, `Retry-After: 5`) for all `/api/*` and main-server `/webhook/*` routes except `/healthz`, `/readyz`, `/api/health`, `/api/auth/{me,login,logout}`, `/api/system/status`, `/api/system/recovery*`, `/api/system/drain`, `/api/system/resume`, and `/api/system/spool/*`. Dedicated `ingest` keeps accepting webhooks (`202`) into its append-only WAL and keeps `/readyz` returning `200` (with `recovery_mode: true`, `drainer_active: false`) unless disk hits critical reserve or recovery halts.
 
 ---
 

@@ -95,12 +95,18 @@ Yes — moving PostgreSQL and Redis off the single all-in-one VPS is one of the 
 | **Workers / API** | Scale horizontally as CPU or receiver concurrency grows | Stateless (aside from local spool on API fallback); easy to add/remove replicas behind a load balancer. |
 
 **PostgreSQL tuning checklist for high-churn webhook workloads:**
-- **`shared_buffers`:** ~25% of dedicated DB RAM.
-- **`max_wal_size`:** increase (e.g., `4GB`–`16GB`) to avoid frequent forced checkpoints during burst ingestion.
-- **`checkpoint_completion_target`:** `0.9` to smooth disk write spikes.
-- **`effective_cache_size`:** ~75% of dedicated DB RAM.
+- **Built-in 8 GB VM defaults (`docker-compose.yml`):** `shared_buffers=2GB`, `effective_cache_size=6GB`, `work_mem=16MB`, `maintenance_work_mem=256MB`, `random_page_cost=1.1`, `checkpoint_completion_target=0.9`, `max_wal_size=2GB`, `max_parallel_workers_per_gather=1`, `max_parallel_workers=2`, and `shm_size=256mb` (override via `POSTGRES_*` env vars). `scripts/postgres-as-user.sh` forwards all `command:` flags to PostgreSQL.
+- **Targeted `deliveries` indexes:**
+  - `idx_deliveries_due_unlocked_effective` — `(endpoint_id, COALESCE(next_retry_at, created_at), created_at) WHERE status IN ('pending', 'retrying') AND locked_at IS NULL` (worker claim order)
+  - `idx_deliveries_queued_status` — `(status, first_eligible_at, next_retry_at) WHERE status IN ('pending', 'retrying')` (`/api/system/status` queue counts)
+  - `idx_deliveries_active_status` — `(endpoint_id, status) WHERE status IN ('pending', 'retrying', 'dead')` (`/api/diagnostics`)
+  - `idx_deliveries_created_status` — `(created_at, status)` (index-only scan for unscoped `GET /api/stats`)
+  - *Existing large DB rollout:* run `CREATE INDEX CONCURRENTLY IF NOT EXISTS ...` in `psql` for these four indexes before restarting the app containers so startup does not hold write-blocking `SHARE` locks while building them.
+- **Read-storm protection:** `/api/system/status`, `/api/stats`, and `/api/diagnostics` use `5s` per-pool single-flight TTL caching and `SET LOCAL statement_timeout` (`DASHBOARD_QUERY_TIMEOUT_MS`, default `15000ms`), and the dashboard guards `loadSharedData()` against overlapping refreshes.
+- **Higher-scale sizing:** on dedicated larger DB servers, set `shared_buffers` to ~25% of RAM, `effective_cache_size` to ~75% of RAM, and increase `max_wal_size` (`4GB`–`16GB`) to avoid frequent forced checkpoints.
 - **Autovacuum:** tune `autovacuum_vacuum_scale_factor` lower (e.g., `0.02`–`0.05`) on `deliveries` and `delivery_attempts` if churn is high so partial indexes stay compact.
 - **Private networking:** keep `ingest`, `worker`, Redis, and PostgreSQL in the same datacenter/VLAN to keep per-query latency sub-millisecond.
+- **Incident Recovery Mode:** during severe PostgreSQL contention or outages, click **Recovery Mode** in **Operations → Diagnostics** (or `POST /api/system/recovery` / `HOOKRELAY_RECOVERY_MODE=true`). Non-essential APIs return `503`, `worker`/`cron`/`retention`/`spool` pause, isolated `ingest` stays `200` and buffers strictly to append-only WAL, and the **Recovery Console** lets Site Admins inspect and cancel stuck client read queries before exiting recovery.
 
 ---
 

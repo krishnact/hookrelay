@@ -124,6 +124,24 @@ export function Diagnostics({
     }
   };
 
+  const handleEnterRecovery = async () => {
+    if (!window.confirm('Enter Recovery Mode? Non-essential APIs, workers, cron, and retention will pause while isolated ingest continues buffering webhooks to WAL.')) {
+      return;
+    }
+    try {
+      setBusy(true);
+      setFeedback(null);
+      const next = await api.setRecoveryMode(true, drainReason.trim() || 'Manual recovery mode');
+      setSysStatus(next);
+      onSystemStatusChange?.(next);
+      setDrainReason('');
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err.message || 'Failed to enter recovery mode.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleResume = async () => {
     try {
       setBusy(true);
@@ -446,6 +464,14 @@ export function Diagnostics({
                     disabled={busy}
                   >
                     <PauseIcon size={12} /> Take Down (Drain)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => void handleEnterRecovery()}
+                    disabled={busy}
+                  >
+                    Recovery Mode
                   </button>
                 </>
               )}

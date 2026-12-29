@@ -11,6 +11,7 @@ import { SourceTokenCache } from './ingestion/token-cache.js';
 import { resolveOrgWorkspaceWebhookTarget } from './ingestion/resolve-target.js';
 import { initRuntimeLimits, getLiveRuntimeLimits } from './runtime-limits.js';
 import { systemState } from './system-state.js';
+import { initRecoverySync } from './recovery-mode.js';
 import { buildFastifyLogger, DEFAULT_LOGGING } from './logging.js';
 
 /**
@@ -53,7 +54,26 @@ export async function runStandaloneIngest(options: {
 
   const wal = new SegmentedWal(walDir);
   wal.setRateLimiter(rateLimiter);
-  if (enableDrainer) {
+
+  const stopRecoverySync = await initRecoverySync({
+    logPrefix: 'hookrelay-ingest',
+    onModeChange: (snap) => {
+      if (snap.mode === 'recovery') {
+        wal.stop();
+        tokenCache.stop();
+        console.warn('[hookrelay-ingest] Recovery mode active: WAL drainer & token-cache DB refresh paused (append-only WAL).');
+      } else if (snap.mode === 'up') {
+        tokenCache.start();
+        if (enableDrainer) wal.start();
+        console.log('[hookrelay-ingest] Recovery mode cleared: resumed token-cache refresh and WAL drainer.');
+      }
+    },
+  });
+
+  if (systemState.isRecovery()) {
+    tokenCache.stop();
+    console.warn('[hookrelay-ingest] Starting in recovery mode; append-only WAL enabled, DB drainer paused.');
+  } else if (enableDrainer) {
     wal.start();
   } else {
     console.log('[hookrelay-wal] Drainer disabled (WAL_ENABLE_DRAINER=false); append-only mode.');
@@ -82,18 +102,25 @@ export async function runStandaloneIngest(options: {
   app.get('/readyz', async (_req, reply) => {
     const authPolicy = tokenCache.getHealth();
     const walStatus = wal.getStatus();
-    const ready = systemState.isReady() && !walStatus.recovery_halted && !authPolicy.stale && rateLimiter.getStatus().redis_connected;
+    const mode = systemState.getState().mode;
+    // During recovery mode, keep ingest ready so webhooks continue buffering to WAL.
+    const acceptingInMode = mode === 'up' || mode === 'recovery';
+    const ready = acceptingInMode && !walStatus.recovery_halted && !authPolicy.stale && rateLimiter.getStatus().redis_connected;
     return reply.header('Cache-Control', 'no-store').status(ready ? 200 : 503).send({
-      status: systemState.getState().mode,
+      status: mode,
       ready,
+      recovery_mode: mode === 'recovery',
+      drainer_active: walStatus.draining,
       auth_policy: authPolicy,
       wal: walStatus,
     });
   });
 
   app.get('/status', async (_req, reply) => {
+    const mode = systemState.getState().mode;
     return reply.header('Cache-Control', 'no-store').send({
-      status: systemState.getState().mode,
+      status: mode,
+      recovery_mode: mode === 'recovery',
       auth_policy: tokenCache.getHealth(),
       wal: wal.getStatus(),
       rate_limiter: rateLimiter.getStatus(),
@@ -106,7 +133,7 @@ export async function runStandaloneIngest(options: {
     workspaceSlug: string,
     sourceName: string,
   ) => {
-    if (!systemState.isReady()) {
+    if (!systemState.isReady() && !systemState.isRecovery()) {
       const sys = systemState.getState();
       return reply
         .header('Retry-After', '5')
@@ -248,6 +275,7 @@ export async function runStandaloneIngest(options: {
     }
 
     await app.close();
+    await stopRecoverySync();
     tokenCache.stop();
     wal.flushPendingWrites();
 

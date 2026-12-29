@@ -15,7 +15,9 @@ HOOKRELAY_USERNAME=admin
 HOOKRELAY_PASSWORD=<strong-random-64-char-secret>
 ```
 
-When enabled, session cookies (`hr_session`) or HTTP Basic Auth protect the Dashboard API and **all** `/api/*` endpoints (including `/api/auth-tokens`, `/api/users`, `/api/oidc-providers`, `/api/system/drain`, `/api/system/resume`, `/api/cron-jobs`, `/api/settings/*`, and `/api/diagnostics`).
+When enabled, session cookies (`hr_session`) or HTTP Basic Auth protect the Dashboard API and **all** `/api/*` endpoints (including `/api/auth-tokens`, `/api/users`, `/api/oidc-providers`, `/api/system/drain`, `/api/system/resume`, `/api/system/recovery`, `/api/system/recovery/*`, `/api/cron-jobs`, `/api/settings/*`, and `/api/diagnostics`).
+
+- **Recovery Mode access & guardrails:** All `/api/system/*` endpoints (including `/api/system/recovery`, `/api/system/recovery/pg-activity`, and `/api/system/recovery/pg-cancel`) are restricted to Site Admin (`admin` / `super_admin`; `support` is read-only) and env-admin. Because env-admin sessions use stateless HMAC cookies (`hr_session`), env-admin login and Recovery Mode controls continue to work even when PostgreSQL is unreachable. Query cancellation is strictly scoped to active `client backend` connections (never system backends), `cancel_all_reads` matches only `SELECT`/`WITH` queries (excluding writes), and `pg_terminate_backend` requires explicit `force_terminate: true`.
 
 **Routes that remain public by design:**
 

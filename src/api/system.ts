@@ -4,13 +4,15 @@ import { readQueryWithTimeout } from '../db/query-timeout.js';
 import { firstEligibleDueSql, retryBackoffDueSql } from '../delivery/delay.js';
 import { isRedisConnected } from '../redis.js';
 import { systemState, type SystemStateSnapshot } from '../system-state.js';
+import { isRecoveryEnvForced, setGlobalRecoveryMode } from '../recovery-mode.js';
+import { writeAuditLog } from '../audit.js';
 import { getBuildInfo, type BuildInfo } from '../version.js';
 import { inspectWalDirectory, type WalDiskSnapshot } from '../ingestion/wal.js';
 
 export interface ReadinessCheckResult {
   httpStatus: 200 | 503;
   body: {
-    status: 'ok' | 'draining' | 'shutting_down' | 'unhealthy';
+    status: 'ok' | 'draining' | 'recovery' | 'shutting_down' | 'unhealthy';
     ready: boolean;
     version: string;
     build: BuildInfo;
@@ -78,7 +80,11 @@ export async function evaluateReadiness(fastify: FastifyInstance): Promise<Readi
   if (fastify.db) {
     const start = Date.now();
     try {
-      await fastify.db.query('SELECT 1');
+      if (systemState.isRecovery()) {
+        await readQueryWithTimeout(fastify.db, 'SELECT 1', undefined, 2_000);
+      } else {
+        await fastify.db.query('SELECT 1');
+      }
       pgOk = true;
       pgLatencyMs = Date.now() - start;
     } catch (err) {
@@ -92,9 +98,11 @@ export async function evaluateReadiness(fastify: FastifyInstance): Promise<Readi
 
   const redisOk = Boolean(rl.redis_connected);
   const ready = sys.mode === 'up' && pgOk && redisOk;
-  let status: 'ok' | 'draining' | 'shutting_down' | 'unhealthy';
+  let status: 'ok' | 'draining' | 'recovery' | 'shutting_down' | 'unhealthy';
   if (sys.mode === 'shutting_down') {
     status = 'shutting_down';
+  } else if (sys.mode === 'recovery') {
+    status = 'recovery';
   } else if (sys.mode === 'draining') {
     status = 'draining';
   } else if (!pgOk || !redisOk) {
@@ -149,7 +157,8 @@ async function buildSystemStatus(fastify: FastifyInstance) {
   let queuedDeliveries = 0;
   let dueDeliveries = 0;
 
-  if (readiness.body.checks.postgres.ok && fastify.db) {
+  // Never scan deliveries while in recovery mode.
+  if (readiness.body.checks.postgres.ok && fastify.db && !systemState.isRecovery()) {
     try {
       const counts = await singleFlightTtl(
         fastify.db,
@@ -217,9 +226,204 @@ export const systemRoutes: FastifyPluginAsync = async (fastify) => {
         ...(await buildSystemStatus(fastify)),
       });
     }
-    systemState.markUp();
+    if (before.mode === 'recovery') {
+      if (isRecoveryEnvForced()) {
+        return reply.status(409).send({
+          error: 'Recovery mode is forced by HOOKRELAY_RECOVERY_MODE environment variable.',
+          ...(await buildSystemStatus(fastify)),
+        });
+      }
+      await setGlobalRecoveryMode(false);
+    } else {
+      systemState.markUp();
+    }
     fastify.log.info('[hookrelay] System resumed accepting traffic (health checks return 200 when healthy)');
     return buildSystemStatus(fastify);
+  });
+
+  fastify.post('/recovery', async (request, reply) => {
+    const body = (request.body ?? {}) as { enabled?: boolean; reason?: string };
+    if (typeof body.enabled !== 'boolean') {
+      return reply.status(400).send({ error: 'Request body must include boolean "enabled".' });
+    }
+
+    const before = systemState.getState();
+    if (before.mode === 'shutting_down') {
+      return reply.status(409).send({
+        error: 'Cannot toggle recovery mode while instance is shutting down.',
+        ...(await buildSystemStatus(fastify)),
+      });
+    }
+
+    if (!body.enabled && isRecoveryEnvForced()) {
+      return reply.status(409).send({
+        error: 'Recovery mode is forced by HOOKRELAY_RECOVERY_MODE environment variable.',
+        ...(await buildSystemStatus(fastify)),
+      });
+    }
+
+    const { propagated_via_redis } = await setGlobalRecoveryMode(body.enabled, body.reason);
+    fastify.log.warn(
+      { enabled: body.enabled, reason: systemState.getState().reason, propagated_via_redis },
+      body.enabled
+        ? '[hookrelay] Entered recovery mode (non-essential APIs paused, ingest WAL-only)'
+        : '[hookrelay] Exited recovery mode (resuming normal operations)',
+    );
+
+    if (fastify.db && request.authUser) {
+      void writeAuditLog(fastify.db, {
+        actorUserId: request.authUser.id,
+        action: body.enabled ? 'system.recovery.enable' : 'system.recovery.disable',
+        resourceType: 'system',
+        resourceId: 'global',
+        metadata: { reason: body.reason ?? null, propagated_via_redis },
+        ip: request.ip,
+      }).catch(() => {});
+    }
+
+    return {
+      ...(await buildSystemStatus(fastify)),
+      propagated_via_redis,
+      env_forced: isRecoveryEnvForced(),
+    };
+  });
+
+  fastify.get('/recovery/pg-activity', async () => {
+    const checkedAt = new Date().toISOString();
+    try {
+      const res = await readQueryWithTimeout<{
+        pid: number;
+        state: string | null;
+        wait_event_type: string | null;
+        wait_event: string | null;
+        backend_type: string | null;
+        duration_ms: number | null;
+        query: string | null;
+      }>(
+        fastify.db,
+        `SELECT
+           pid,
+           state,
+           wait_event_type,
+           wait_event,
+           backend_type,
+           CASE
+             WHEN query_start IS NOT NULL
+             THEN GREATEST(0, ROUND(EXTRACT(EPOCH FROM (now() - query_start)) * 1000))::double precision
+             ELSE NULL
+           END AS duration_ms,
+           LEFT(regexp_replace(COALESCE(query, ''), '\\s+', ' ', 'g'), 240) AS query
+         FROM pg_stat_activity
+         WHERE pid <> pg_backend_pid()
+           AND backend_type = 'client backend'
+           AND state IN ('active', 'idle in transaction', 'idle in transaction (aborted)')
+         ORDER BY query_start ASC NULLS LAST
+         LIMIT 100`,
+        undefined,
+        4_000,
+      );
+      return {
+        checked_at: checkedAt,
+        postgres_reachable: true,
+        error: null,
+        queries: res.rows.map((r) => ({
+          pid: Number(r.pid),
+          state: r.state ?? 'unknown',
+          wait_event_type: r.wait_event_type ?? null,
+          wait_event: r.wait_event ?? null,
+          duration_ms: r.duration_ms === null ? null : Math.round(Number(r.duration_ms)),
+          query: r.query ?? '',
+        })),
+      };
+    } catch (err) {
+      return {
+        checked_at: checkedAt,
+        postgres_reachable: false,
+        error: err instanceof Error ? err.message : 'Failed to inspect pg_stat_activity',
+        queries: [],
+      };
+    }
+  });
+
+  fastify.post('/recovery/pg-cancel', async (request, reply) => {
+    const body = (request.body ?? {}) as {
+      pid?: number;
+      cancel_all_reads?: boolean;
+      force_terminate?: boolean;
+    };
+
+    const method = body.force_terminate === true ? 'terminate' : 'cancel';
+    const pgFn = method === 'terminate' ? 'pg_terminate_backend' : 'pg_cancel_backend';
+
+    if (!body.cancel_all_reads) {
+      const pid = Number(body.pid);
+      if (!Number.isInteger(pid) || pid <= 0) {
+        return reply.status(400).send({ error: 'Provide a valid positive integer "pid" or set "cancel_all_reads": true.' });
+      }
+    }
+
+    const sql = body.cancel_all_reads
+      ? `SELECT pid, ${pgFn}(pid) AS signaled
+         FROM pg_stat_activity
+         WHERE pid <> pg_backend_pid()
+           AND backend_type = 'client backend'
+           AND state = 'active'
+           AND query ~* '^\\s*(SELECT|WITH)\\b'
+           AND query !~* '\\b(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|DROP|CREATE)\\b'`
+      : `SELECT pid, ${pgFn}(pid) AS signaled
+         FROM pg_stat_activity
+         WHERE pid = $1
+           AND pid <> pg_backend_pid()
+           AND backend_type = 'client backend'
+           AND state = 'active'`;
+
+    const params = body.cancel_all_reads ? [] : [Number(body.pid)];
+
+    let signaledRows: Array<{ pid: number; signaled: boolean }> = [];
+    try {
+      if (typeof fastify.db.connect === 'function') {
+        const client = await fastify.db.connect();
+        try {
+          await client.query('BEGIN');
+          await client.query('SET LOCAL statement_timeout = 4000');
+          const res = await client.query<{ pid: number; signaled: boolean }>(sql, params);
+          await client.query('COMMIT');
+          signaledRows = res.rows;
+        } catch (err) {
+          await client.query('ROLLBACK').catch(() => {});
+          throw err;
+        } finally {
+          client.release();
+        }
+      } else {
+        const res = await fastify.db.query<{ pid: number; signaled: boolean }>(sql, params);
+        signaledRows = res.rows;
+      }
+    } catch (err) {
+      return reply.status(503).send({
+        error: err instanceof Error ? err.message : 'Failed to signal PostgreSQL backend.',
+      });
+    }
+
+    const cancelledPids = signaledRows.filter((r) => r.signaled).map((r) => Number(r.pid));
+
+    if (fastify.db && request.authUser) {
+      void writeAuditLog(fastify.db, {
+        actorUserId: request.authUser.id,
+        action: method === 'terminate' ? 'system.recovery.pg_terminate' : 'system.recovery.pg_cancel',
+        resourceType: 'postgres',
+        resourceId: body.cancel_all_reads ? 'all_reads' : String(body.pid),
+        metadata: { cancelled_pids: cancelledPids },
+        ip: request.ip,
+      }).catch(() => {});
+    }
+
+    return {
+      ok: true,
+      method,
+      count: cancelledPids.length,
+      cancelled_pids: cancelledPids,
+    };
   });
 
   fastify.post('/spool/clear-rejected', async () => {

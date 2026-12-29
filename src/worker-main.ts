@@ -6,6 +6,8 @@ import { DeliveryWorker } from './delivery/worker.js';
 import { EndpointRateLimiter } from './delivery/rate-limiter.js';
 import { initRuntimeLimits, getLiveRuntimeLimits } from './runtime-limits.js';
 import { initKafkaReplySettings } from './delivery/kafka-reply-settings.js';
+import { systemState } from './system-state.js';
+import { initRecoverySync } from './recovery-mode.js';
 
 export async function runStandaloneWorker(options: {
   configPath?: string;
@@ -29,7 +31,25 @@ export async function runStandaloneWorker(options: {
   await initKafkaReplySettings(db);
   const rateLimiter = new EndpointRateLimiter(config.redis);
   const worker = new DeliveryWorker(config, rateLimiter, options.workerId);
-  await worker.start();
+  const stopRecoverySync = await initRecoverySync({
+    logPrefix: 'hookrelay-worker',
+    onModeChange: (snap) => {
+      if (snap.mode === 'recovery') {
+        console.warn('[hookrelay-worker] Recovery mode active: pausing queue scheduling and DB heartbeats.');
+        void worker.pauseForRecovery();
+      } else if (snap.mode === 'up') {
+        console.log('[hookrelay-worker] Recovery mode cleared: resuming queue scheduling.');
+        void worker.start().catch((err) => {
+          console.error('[hookrelay-worker] Failed to resume after recovery:', err);
+        });
+      }
+    },
+  });
+  if (!systemState.isRecovery()) {
+    await worker.start();
+  } else {
+    console.warn('[hookrelay-worker] Starting in recovery mode; queue scheduling paused.');
+  }
 
   let isDraining = false;
 
@@ -57,15 +77,17 @@ export async function runStandaloneWorker(options: {
       }
       if (req.url === '/ready' || req.url === '/readyz') {
         const redisOk = rateLimiter.getStatus().redis_connected;
-        const ready = !isDraining && redisOk;
+        const recovery = systemState.isRecovery();
+        const ready = !isDraining && !recovery && redisOk;
         res.writeHead(ready ? 200 : 503, {
           'content-type': 'application/json',
           'cache-control': 'no-store',
         });
         res.end(
           JSON.stringify({
-            status: isDraining ? 'draining' : ready ? 'ok' : 'unhealthy',
+            status: isDraining ? 'draining' : recovery ? 'recovery' : ready ? 'ok' : 'unhealthy',
             ready,
+            recovery_mode: recovery,
             worker: worker.getDiagnostics(),
             rate_limiter: rateLimiter.getStatus(),
           }),
@@ -113,6 +135,7 @@ export async function runStandaloneWorker(options: {
       console.log('[hookrelay-worker] All in-flight deliveries drained cleanly.');
     }
 
+    await stopRecoverySync();
     await worker.stop();
     await rateLimiter.close();
     await closeRedis();

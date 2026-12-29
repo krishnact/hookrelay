@@ -198,6 +198,17 @@ With `format: pretty`, stdout is the one-line form above. The rotating file is s
 | `POSTGRES_USER` | `hookrelay` | PostgreSQL container user (`docker-compose.yml`). |
 | `POSTGRES_PASSWORD` | `hookrelay` | PostgreSQL container password (`docker-compose.yml`). |
 | `POSTGRES_DB` | `hookrelay` | PostgreSQL container database name (`docker-compose.yml`). |
+| `POSTGRES_SHM_SIZE` | `256mb` | Docker `/dev/shm` size for PostgreSQL dynamic shared memory (`docker-compose.yml`). |
+| `POSTGRES_SHARED_BUFFERS` | `2GB` | PostgreSQL `shared_buffers` default in `docker-compose.yml` (tuned for an ~8 GB RAM VM). |
+| `POSTGRES_EFFECTIVE_CACHE_SIZE` | `6GB` | PostgreSQL `effective_cache_size` default in `docker-compose.yml`. |
+| `POSTGRES_WORK_MEM` | `16MB` | PostgreSQL `work_mem` default in `docker-compose.yml`. |
+| `POSTGRES_MAINTENANCE_WORK_MEM` | `256MB` | PostgreSQL `maintenance_work_mem` default in `docker-compose.yml`. |
+| `POSTGRES_RANDOM_PAGE_COST` | `1.1` | PostgreSQL `random_page_cost` default in `docker-compose.yml` (SSD/NVMe). |
+| `POSTGRES_MAX_WAL_SIZE` | `2GB` | PostgreSQL `max_wal_size` default in `docker-compose.yml`. |
+| `POSTGRES_MAX_PARALLEL_WORKERS_PER_GATHER` | `1` | Caps parallel scan workers per query to limit read-storm contention (`docker-compose.yml`). |
+| `POSTGRES_MAX_PARALLEL_WORKERS` | `2` | Caps total parallel workers across queries (`docker-compose.yml`). |
+| `DASHBOARD_QUERY_TIMEOUT_MS` | `15000` | Per-query `SET LOCAL statement_timeout` for read-only dashboard, status, diagnostics, and metrics queries (clamped `1000–120000`). |
+| `HOOKRELAY_RECOVERY_MODE` | `false` | Force global Recovery Mode on boot (`true` / `1` / `yes`). Blocks non-essential APIs, pauses workers/cron/retention, and keeps `ingest` in append-only WAL mode. Cannot be exited via API while env-forced. |
 | `REDIS_URL` | `redis://localhost:6379` | Required Redis URL (e.g. `redis://redis:6379` or `rediss://...`). Used for the routing cache and distributed rate limits. |
 | `HOOKRELAY_KAFKA_BROKERS` | *(unset)* | **Starting default** for the native reply publisher (live-editable in **Platform Settings → Kafka Reply**). Comma-separated brokers. Unset keeps reply publishing off until Platform Settings enable it. This is separate from the Kafka bridge topics. |
 | `HOOKRELAY_KAFKA_CLIENT_ID` | `hookrelay-reply` | **Starting default** Kafka client id for the reply publisher. |
