@@ -96,6 +96,7 @@ These are the operating controls that matter most when one source feeds receiver
 | **Scheduled cleanup and callbacks** | Administrators can schedule restricted SQL cleanup plus HTTP or webhook jobs in the same application, with UTC schedules and PostgreSQL claim locks across API replicas. |
 | **Transform failure recovery** | Park events when a script throws, fix the script, and reprocess them without asking the sender to resubmit. |
 | **Kafka reply publishing** | After the final HTTP attempt, publish the destination response to a per-endpoint Kafka topic so a front-end app can wait, correlate by `event_id`, and answer its caller. |
+| **Near zero-downtime maintenance & Recovery Mode** | Run dual active/active WAL-backed `ingest` nodes (`:9092` / `:9093`) behind Caddy with a built-in rolling update script (`scripts/rolling-update-ingest.sh`). During PostgreSQL incidents or upgrades, flip **Recovery Mode** from the UI (propagated via Redis, no DB required): non-essential APIs/workers pause while `ingest` keeps returning `202` into append-only WAL, and Site Admins can inspect and cancel stuck read queries from the Recovery Console. See [Caddy & Maintenance Guide](./docs/deployment-caddy.md). |
 
 Worked scenarios for these controls, including the App X synchronous POST flow, are in [Use cases](./docs/use-cases.md).
 

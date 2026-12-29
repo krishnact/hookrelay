@@ -136,6 +136,52 @@ services:
     volumes:
       - ${DATA_DIR:-./data}/wal:/app/wal
       - ./scripts/app-as-user.sh:/usr/local/bin/app-as-user.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9092/readyz >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    stop_grace_period: 60s
+    restart: unless-stopped
+
+  ingest2:
+    build:
+      context: ${HOOKRELAY_REPO_URL:-https://github.com/krishnact/hookrelay.git#main}
+      dockerfile: Dockerfile
+      args:
+        BUILDKIT_CONTEXT_KEEP_GIT_DIR: "1"
+    # Root only long enough for scripts/app-as-user.sh to chown WAL and drop to PUID:PGID.
+    # Uses its own dedicated WAL directory (wal2) — never share WAL_DIR with ingest.
+    user: "0:0"
+    env_file:
+      - .env
+    environment:
+      HOST_UID: ${PUID:-1000}
+      HOST_GID: ${PGID:-1000}
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-hookrelay}:${POSTGRES_PASSWORD:-hookrelay}@postgres:5432/${POSTGRES_DB:-hookrelay}}
+      REDIS_URL: redis://redis:6379
+      INGEST_PORT: "9093"
+      WAL_DIR: /app/wal
+    entrypoint: ["/bin/sh", "/usr/local/bin/app-as-user.sh"]
+    command: ["node", "dist/ingest.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${INGEST2_PORT:-9093}:9093"
+      - "${SERVER_BIND_IP:?Set SERVER_BIND_IP in .env}:${INGEST2_PORT:-9093}:9093"
+    volumes:
+      - ${DATA_DIR:-./data}/wal2:/app/wal
+      - ./scripts/app-as-user.sh:/usr/local/bin/app-as-user.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9093/readyz >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
     stop_grace_period: 60s
     restart: unless-stopped
 

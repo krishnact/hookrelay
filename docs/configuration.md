@@ -224,7 +224,8 @@ With `format: pretty`, stdout is the one-line form above. The rotating file is s
 | `DATA_DIR` | `./data` | Base local folder for `postgres/`, `redis/`, and `spool/` bind mounts. |
 | `PUID` / `PGID` | `1000` / `1000` | Linux uid/gid for every Compose service. `scripts/init-env.sh` and `scripts/init-env.ps1` set these from the current user so Postgres, Redis, the API, ingest, and workers all write bind-mounted data as the same user. |
 | `SPOOL_DIR` | `./data/spool` (`/app/spool` in Compose) | Directory for durable write-ahead disk spool (`pending/`, `rejected/`, `recycle-bin/`, `.tmp/`). |
-| `INGEST_PORT` | `9092` | Listening port for the isolated `hookrelay ingest` service (`dist/ingest.js`). |
+| `INGEST_PORT` | `9092` | Host/listening port for the primary isolated `ingest` service (`./data/wal`). |
+| `INGEST2_PORT` | `9093` | Host/listening port for the second isolated `ingest2` service (`./data/wal2`) in `docker-compose.yml` for near zero-downtime rolling updates. |
 | `INGEST_HOST` | `0.0.0.0` | Bind host for the isolated `hookrelay ingest` service. |
 | `WAL_DIR` | `./data/wal` (`/app/wal` in Compose) | Dedicated directory for the segmented append-only WAL, `wal.checkpoint`, `auth-snapshot.json`, `rejected.log`, and `recycle-bin.log`. Do **not** share with `SPOOL_DIR` or across instances. |
 | `WAL_SEGMENT_MAX_BYTES` | `67108864` (64 MB) | Size limit at which the active WAL segment rotates to the next `wal-XXXXXX.log` file (this is a rotation threshold, **not** an in-memory buffer). |
