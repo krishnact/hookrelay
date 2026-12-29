@@ -280,7 +280,7 @@ export const statsRoutes: FastifyPluginAsync = async (fastify) => {
            COUNT(CASE WHEN d.status = 'failed' THEN 1 END)::int AS failed_count,
            COUNT(CASE WHEN d.status = 'dead' THEN 1 END)::int AS dead_count,
            MAX(COALESCE(d.completed_at, d.created_at)) AS last_delivery_at,
-           (SELECT d2.last_error FROM deliveries d2 WHERE d2.endpoint_id = ep.id AND d2.last_error IS NOT NULL ORDER BY COALESCE(d2.completed_at, d2.created_at) DESC LIMIT 1) AS last_error
+           (SELECT d2.last_error FROM deliveries d2 WHERE d2.endpoint_id = ep.id AND d2.last_error IS NOT NULL ORDER BY d2.completed_at DESC NULLS LAST, d2.created_at DESC LIMIT 1) AS last_error
          FROM endpoints ep
          LEFT JOIN deliveries d ON d.endpoint_id = ep.id${endpointJoinTime}
          ${endpointWhere}

@@ -65,29 +65,45 @@ export function Diagnostics({
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const busyRef = useRef(busy);
-  const loadInFlightRef = useRef(false);
+  const statusInFlightRef = useRef(false);
+  const diagInFlightRef = useRef(false);
   busyRef.current = busy;
 
-  const load = useCallback(async () => {
-    if (loadInFlightRef.current) return;
-    loadInFlightRef.current = true;
+  const loadStatus = useCallback(async () => {
+    if (statusInFlightRef.current) return;
+    statusInFlightRef.current = true;
     try {
-      const [res, sysRes] = await Promise.all([
-        api.getDiagnostics(),
-        api.getSystemStatus().catch(() => null),
-      ]);
-      setData(res);
+      const sysRes = await api.getSystemStatus();
       if (sysRes) {
         setSysStatus(sysRes);
         onSystemStatusChange?.(sysRes);
       }
+    } catch {
+      // Non-fatal; diagnostics panel reports reachability too
+    } finally {
+      statusInFlightRef.current = false;
+    }
+  }, [onSystemStatusChange]);
+
+  const loadDiagnostics = useCallback(async () => {
+    if (diagInFlightRef.current) return;
+    diagInFlightRef.current = true;
+    try {
+      const res = await api.getDiagnostics();
+      setData(res);
     } catch (err: any) {
       setFeedback({ type: 'error', message: err.message || 'Failed to load diagnostics.' });
     } finally {
-      loadInFlightRef.current = false;
+      diagInFlightRef.current = false;
       setLoading(false);
     }
-  }, [onSystemStatusChange]);
+  }, []);
+
+  const load = useCallback(async () => {
+    // Fire independently so fast system status renders immediately without waiting on diagnostics.
+    void loadStatus();
+    void loadDiagnostics();
+  }, [loadStatus, loadDiagnostics]);
 
   useEffect(() => {
     load();
@@ -96,7 +112,7 @@ export function Diagnostics({
   useEffect(() => {
     if (updatesPaused) return;
     const timer = window.setInterval(() => {
-      if (busyRef.current || loadInFlightRef.current) return;
+      if (busyRef.current) return;
       void load();
     }, DIAGNOSTICS_REFRESH_MS);
     return () => window.clearInterval(timer);
@@ -282,11 +298,34 @@ export function Diagnostics({
     }
   };
 
-  if (loading || !data) {
-    return <div style={{ color: 'var(--text-secondary)' }}>Loading diagnostics...</div>;
-  }
-
-  const { worker, queue_summary: summary, endpoints, rate_limiter: rl } = data;
+  const hasDiagData = Boolean(data);
+  const worker = data?.worker ?? {
+    running: false,
+    in_flight_count: 0,
+    concurrency: 0,
+    available_slots: 0,
+    last_tick_at: null,
+    poll_interval_ms: 0,
+    last_completed_at: null,
+    total_completed: 0,
+    total_errors: 0,
+    total_dispatched: 0,
+    last_error: null,
+    last_error_at: null,
+    in_flight: [],
+  };
+  const summary = data?.queue_summary ?? {
+    total_queued: 0,
+    dead: 0,
+    orphaned_endpoint: 0,
+    blocked_endpoint_inactive: 0,
+    blocked_circuit_open: 0,
+    deferred_future: 0,
+    due_now: 0,
+    earliest_next_retry_at: null,
+  };
+  const endpoints = data?.endpoints ?? [];
+  const rl = data?.rate_limiter ?? null;
 
   const renderBlocker = (ep: any) => {
     switch (ep.blocker) {
@@ -335,7 +374,7 @@ export function Diagnostics({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }} className="animate-fade-in">
       {/* Critical Worker Alerts */}
-      {!worker.running && (
+      {hasDiagData && !worker.running && (
         <div className="banner banner-error">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
             <AlertTriangleIcon size={15} />
@@ -344,7 +383,7 @@ export function Diagnostics({
         </div>
       )}
 
-      {worker.last_error && (
+      {hasDiagData && worker.last_error && (
         <div className="banner banner-error">
           <span>
             <strong>Last worker error</strong> ({formatAge(worker.last_error_at)}):{' '}
@@ -395,15 +434,15 @@ export function Diagnostics({
           onClick={() => setActiveTab('workers')}
         >
           Workers & Spool
-          {data.spool?.warning ? (
+          {data?.spool?.warning ? (
             <span className="badge badge-pending mono" style={{ fontSize: '10px', padding: '0 6px' }}>
               warn
             </span>
-          ) : (data.spool?.pending_files ?? 0) > 0 ? (
+          ) : (data?.spool?.pending_files ?? 0) > 0 ? (
             <span className="badge badge-pending mono" style={{ fontSize: '10px', padding: '0 6px' }}>
               {data.spool.pending_files}{data.spool.counts_approximate ? '+' : ''} spool
             </span>
-          ) : data.worker_pods?.length > 0 ? (
+          ) : data?.worker_pods?.length > 0 ? (
             <span className="badge badge-success mono" style={{ fontSize: '10px', padding: '0 6px' }}>
               {data.worker_pods.length}
             </span>
@@ -541,10 +580,15 @@ export function Diagnostics({
         <div className="card-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
             <h2 className="card-title">Delivery Worker Health</h2>
-            <span className={`badge ${worker.running ? 'badge-success' : 'badge-failed'}`}>
+            <span className={`badge ${!hasDiagData ? 'badge-neutral' : worker.running ? 'badge-success' : 'badge-failed'}`}>
               <span className="badge-dot" />
-              {worker.running ? 'Running' : 'Stopped'}
+              {!hasDiagData ? 'Loading...' : worker.running ? 'Running' : 'Stopped'}
             </span>
+            {hasDiagData && data?.stale && (
+              <span className="badge badge-neutral mono" style={{ fontSize: '10px' }} title="Serving cached snapshot while refreshing in background">
+                Refreshing...
+              </span>
+            )}
             {rl && (
               <span className={`badge ${rl.redis_connected ? 'badge-success' : 'badge-pending'}`}>
                 RL: {rl.redis_connected ? 'Redis' : 'Redis offline'}
@@ -553,7 +597,7 @@ export function Diagnostics({
           </div>
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
             <button type="button" className="btn btn-secondary btn-sm" onClick={load} disabled={busy}>
-              <RefreshIcon size={12} /> Refresh
+              <RefreshIcon size={12} /> {loading ? 'Loading...' : 'Refresh'}
             </button>
             <button type="button" className="btn btn-primary btn-sm" onClick={handleWake} disabled={busy}>
               <PlayIcon size={12} /> Wake Worker
@@ -738,7 +782,7 @@ export function Diagnostics({
       )}
 
       {/* Durable Disk Spool (WAL) Status */}
-      {activeTab === 'workers' && data.spool && (
+      {activeTab === 'workers' && data?.spool && (
         <div className="card">
           <div className="card-header">
             <div>
@@ -851,17 +895,19 @@ export function Diagnostics({
               <p className="card-subtitle">Scale horizontally with <code className="mono">docker compose up --scale worker=N</code></p>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <span className={`badge ${data.worker_pods?.length > 0 ? 'badge-success' : 'badge-neutral'} mono`}>
-                {data.worker_pods?.length ?? 0} online
+              <span className={`badge ${data?.worker_pods?.length > 0 ? 'badge-success' : 'badge-neutral'} mono`}>
+                {!hasDiagData ? 'Loading...' : `${data?.worker_pods?.length ?? 0} online`}
               </span>
-              {!data.spool && (
+              {!data?.spool && (
                 <button type="button" className="btn btn-secondary btn-sm" onClick={load} disabled={busy}>
                   <RefreshIcon size={12} /> Refresh
                 </button>
               )}
             </div>
           </div>
-          {!data.worker_pods || data.worker_pods.length === 0 ? (
+          {!hasDiagData ? (
+            <div className="empty-state">Loading worker pods...</div>
+          ) : !data?.worker_pods || data.worker_pods.length === 0 ? (
             <div className="empty-state">No active worker pod heartbeats detected in the last 30 seconds.</div>
           ) : (
           <div className="table-wrap">

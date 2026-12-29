@@ -247,3 +247,115 @@ export function invalidateSingleFlightByPrefix(scope: object, prefix: string): v
     }
   }
 }
+
+interface SwrEntry<T> {
+  hasValue: boolean;
+  value?: T;
+  freshUntil: number;
+  staleUntil: number;
+  pending?: Promise<T>;
+}
+
+const swrStores = new WeakMap<object, Map<string, SwrEntry<unknown>>>();
+
+function getSwrStore(scope: object): Map<string, SwrEntry<unknown>> {
+  let store = swrStores.get(scope);
+  if (!store) {
+    store = new Map();
+    swrStores.set(scope, store);
+  }
+  return store;
+}
+
+/**
+ * Stale-while-revalidate in-memory cache scoped per object (e.g. per db pool).
+ * - Fresh hit: returns cached value immediately with zero DB work.
+ * - Stale hit: returns last good value immediately and triggers one background refresh.
+ * - Cold miss: coalesces concurrent callers onto one in-flight loader().
+ */
+export async function staleWhileRevalidateTtl<T>(
+  scope: object,
+  key: string,
+  freshTtlMs: number,
+  staleTtlMs: number,
+  loader: () => Promise<T>,
+  maxEntries = 500,
+): Promise<{ value: T; stale: boolean; cachedAt: number }> {
+  const store = getSwrStore(scope);
+  const now = Date.now();
+  const existing = store.get(key) as SwrEntry<T> | undefined;
+
+  const startRefresh = (): Promise<T> => {
+    const entry = (store.get(key) as SwrEntry<T> | undefined) ?? {
+      hasValue: false,
+      freshUntil: 0,
+      staleUntil: 0,
+    };
+    if (entry.pending) return entry.pending;
+
+    const pending = loader().then(
+      (value) => {
+        const ts = Date.now();
+        if (store.has(key)) store.delete(key);
+        while (store.size >= maxEntries) {
+          const oldest = store.keys().next().value;
+          if (oldest === undefined) break;
+          store.delete(oldest);
+        }
+        store.set(key, {
+          hasValue: true,
+          value,
+          freshUntil: ts + Math.max(0, freshTtlMs),
+          staleUntil: ts + Math.max(freshTtlMs, staleTtlMs),
+        });
+        return value;
+      },
+      (err) => {
+        const current = store.get(key) as SwrEntry<T> | undefined;
+        if (current?.pending === pending) {
+          if (current.hasValue) {
+            store.set(key, { ...current, pending: undefined });
+          } else {
+            store.delete(key);
+          }
+        }
+        throw err;
+      },
+    );
+
+    store.set(key, { ...entry, pending });
+    return pending;
+  };
+
+  if (existing?.hasValue && now < existing.freshUntil) {
+    return {
+      value: existing.value as T,
+      stale: false,
+      cachedAt: existing.freshUntil - Math.max(0, freshTtlMs),
+    };
+  }
+
+  if (existing?.hasValue && now < existing.staleUntil) {
+    if (!existing.pending) {
+      void startRefresh().catch(() => {});
+    }
+    return {
+      value: existing.value as T,
+      stale: true,
+      cachedAt: existing.freshUntil - Math.max(0, freshTtlMs),
+    };
+  }
+
+  const value = await startRefresh();
+  return { value, stale: false, cachedAt: Date.now() };
+}
+
+export function invalidateSwrByPrefix(scope: object, prefix: string): void {
+  const store = swrStores.get(scope);
+  if (!store) return;
+  for (const key of store.keys()) {
+    if (key.startsWith(prefix)) {
+      store.delete(key);
+    }
+  }
+}

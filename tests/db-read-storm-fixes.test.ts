@@ -132,25 +132,44 @@ describe('database read-storm mitigations', () => {
     expect(queueCalls).toBe(1);
   });
 
-  it('filters diagnostics delivery queries to pending/retrying/dead statuses only', async () => {
+  it('uses index-friendly single-pass endpoint aggregation and last_error ordering in diagnostics', async () => {
     const seenSql: string[] = [];
     const dbQuery = vi.fn(async (sql: string) => {
       seenSql.push(sql);
       if (sql.includes('FROM workspaces')) {
         return { rows: [{ id: 'ws_default', slug: 'default', organization_id: 'org_default' }] };
       }
-      if (sql.includes('AS total_queued')) {
+      if (sql.includes('AS orphaned_endpoint')) {
+        return { rows: [{ orphaned_endpoint: 2 }] };
+      }
+      if (sql.includes('FROM endpoints e')) {
         return {
-          rows: [{
-            total_queued: 1,
-            dead: 0,
-            orphaned_endpoint: 0,
-            blocked_endpoint_inactive: 0,
-            blocked_circuit_open: 0,
-            deferred_future: 0,
-            due_now: 1,
-            earliest_next_retry_at: null,
-          }],
+          rows: [
+            {
+              id: 'ep_1',
+              url: 'https://example.com/hook',
+              name: 'Primary',
+              notes: null,
+              active: 1,
+              circuit_state: 'closed',
+              circuit_failure_count: 0,
+              circuit_last_failure_at: null,
+              rate_limit_count: null,
+              rate_limit_window_sec: null,
+              max_in_flight: null,
+              initial_delay_ms: 0,
+              drain_policy: 'fifo',
+              batch_size: null,
+              batch_window_ms: null,
+              pending_count: 3,
+              retrying_count: 1,
+              dead_count: 4,
+              due_now_count: 2,
+              deferred_count: 2,
+              next_eligible_at: '2026-12-29T18:40:00.000Z',
+              last_error: 'HTTP 502',
+            },
+          ],
         };
       }
       return { rows: [] };
@@ -165,11 +184,21 @@ describe('database read-storm mitigations', () => {
 
     const res = await app.inject({ method: 'GET', url: '/api/diagnostics' });
     expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.queue_summary).toMatchObject({
+      total_queued: 6,
+      dead: 4,
+      orphaned_endpoint: 2,
+      due_now: 2,
+      deferred_future: 2,
+    });
+    expect(body.stale).toBe(false);
 
-    const summarySql = seenSql.find((s) => s.includes('AS total_queued'));
-    expect(summarySql).toContain("d.status IN ('pending', 'retrying', 'dead')");
     const endpointSql = seenSql.find((s) => s.includes('LEFT JOIN deliveries d ON d.endpoint_id = e.id'));
     expect(endpointSql).toContain("d.status IN ('pending', 'retrying', 'dead')");
+    expect(endpointSql).toContain('ORDER BY d2.completed_at DESC NULLS LAST, d2.created_at DESC');
+    expect(endpointSql).not.toContain('COALESCE(d2.completed_at, d2.created_at)');
+    expect(seenSql.some((s) => s.includes('LEFT JOIN events ev'))).toBe(false);
   });
 
   it('declares targeted partial and covering indexes in SCHEMA_SQL', () => {
