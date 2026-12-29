@@ -204,7 +204,12 @@ With `format: pretty`, stdout is the one-line form above. The rotating file is s
 | `POSTGRES_WORK_MEM` | `16MB` | PostgreSQL `work_mem` default in `docker-compose.yml`. |
 | `POSTGRES_MAINTENANCE_WORK_MEM` | `256MB` | PostgreSQL `maintenance_work_mem` default in `docker-compose.yml`. |
 | `POSTGRES_RANDOM_PAGE_COST` | `1.1` | PostgreSQL `random_page_cost` default in `docker-compose.yml` (SSD/NVMe). |
-| `POSTGRES_MAX_WAL_SIZE` | `2GB` | PostgreSQL `max_wal_size` default in `docker-compose.yml`. |
+| `POSTGRES_CHECKPOINT_TIMEOUT` | `15min` | Maximum time between automatic WAL checkpoints (`docker-compose.yml`). Increase to reduce full-page write amplification during bursts. |
+| `POSTGRES_CHECKPOINT_COMPLETION_TARGET` | `0.9` | Fraction of checkpoint interval over which dirty buffer writes are spread (`docker-compose.yml`). |
+| `POSTGRES_MIN_WAL_SIZE` | `1GB` | Keeps recycled WAL segments pre-allocated so PostgreSQL does not constantly delete and recreate files (`docker-compose.yml`). |
+| `POSTGRES_MAX_WAL_SIZE` | `4GB` | Soft cap before forcing a WAL checkpoint (`docker-compose.yml`). Raise (`4GB`–`16GB`) if logs show `checkpoints are occurring too frequently` (ensure free disk space covers ~2× this value). |
+| `POSTGRES_WAL_BUFFERS` | `16MB` | Shared memory buffer for unflushed WAL data (`docker-compose.yml`). |
+| `POSTGRES_WAL_COMPRESSION` | `on` | Compresses full-page images written to WAL after checkpoints (`on`/`pglz` is built in; `lz4` or `zstd` if supported, or `off`). |
 | `POSTGRES_MAX_PARALLEL_WORKERS_PER_GATHER` | `1` | Caps parallel scan workers per query to limit read-storm contention (`docker-compose.yml`). |
 | `POSTGRES_MAX_PARALLEL_WORKERS` | `2` | Caps total parallel workers across queries (`docker-compose.yml`). |
 | `DASHBOARD_QUERY_TIMEOUT_MS` | `15000` | Per-query `SET LOCAL statement_timeout` for read-only dashboard, status, diagnostics, and metrics queries (clamped `1000–120000`). |
