@@ -24,7 +24,7 @@ Accepted token headers: `Authorization: Bearer <token>`, `X-API-Key: <token>`, o
 | `GET` | `/healthz` | Public | Liveness probe (always `200` while process is alive) |
 | `GET` | `/readyz` | Public | Readiness probe for Caddy / K8s (`200` when `up` + PostgreSQL healthy + Redis connected, `503` otherwise) |
 | `GET` | `/api/health` | Public | Detailed readiness check including `checks.postgres`, `checks.redis`, `checks.spool`, and `rate_limiter` (`200` or `503`) |
-| `GET` | `/api/system/status` | Session/Basic | System mode (`up` / `draining` / `recovery` / `shutting_down`), dependency checks, spool & queue counts (always `200`; skips DB queue counts in `recovery` mode) |
+| `GET` | `/api/system/status` | Session/Basic | System mode (`up` / `draining` / `recovery` / `shutting_down`), dependency checks, spool & queue counts including `queue.oldest_queued_at`, `queue.oldest_queued_age_ms`, and `queue.snapshot_at` (SWR-cached `30s` fresh / `5m` stale; always `200`; skips DB queue counts in `recovery` mode) |
 | `POST` | `/api/system/drain` | Admin | Mark instance down (`{ "reason": "maintenance" }`); health & ingestion immediately return `503` |
 | `POST` | `/api/system/resume` | Admin | Resume accepting traffic (`409` if shutting down or if `HOOKRELAY_RECOVERY_MODE=true`) |
 | `POST` | `/api/system/recovery` | Site Admin | Enable/disable global Recovery Mode (`{ "enabled": true, "reason": "..." }`); broadcasts via Redis so `ingest` switches to append-only WAL, `worker` pauses queue claims, and non-essential APIs return `503` |

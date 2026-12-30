@@ -179,7 +179,15 @@ The dashboard is a React 19 single-page app. The API serves `dashboard/dist` aft
 | Timeline, input, transform, attempts | `EventTimeline.tsx`, `EventInputDetails.tsx`, `EventTransformationDetails.tsx`, `EventAttemptsDetails.tsx` |
 | Sources, routers, endpoints | `SourceList.tsx`, `RouterList.tsx`, `EndpointList.tsx` and their form components |
 | Cron, analytics, diagnostics | `CronJobs.tsx`, `Analytics.tsx`, `Diagnostics.tsx` |
+| Recovery Console | `dashboard/src/components/RecoveryConsole.tsx`, `src/recovery-mode.ts` |
+| Visibility pause & relative age | `dashboard/src/hooks/usePageVisible.ts` |
 | Settings, Platform & Site Admin | `SettingsPage.tsx`, `OrganizationSettings.tsx`, `PlatformSettings.tsx`, `SiteAdminConsole.tsx`, `UserManagement.tsx`, `OidcProvidersSettings.tsx`, `AuthTokens.tsx` |
+
+**Live refresh, caching, and backlog metrics:**
+- **Tab-visibility pausing:** `usePageVisible()` disconnects the SSE `EventSource` in `App.tsx` and pauses the `5s` polling loop in `Diagnostics.tsx` whenever the browser tab is hidden or minimized, then runs one catch-up refresh on return.
+- **In-flight & read-storm guards:** `loadSharedData()` coalesces overlapping refreshes, and `/api/system/status`, `/api/stats`, and `/api/diagnostics` run with `SET LOCAL statement_timeout` (`DASHBOARD_QUERY_TIMEOUT_MS`, default `15000ms`) plus per-pool caching (`singleFlightTtl` / `staleWhileRevalidateTtl` in `src/cache.ts`).
+- **Progressive Diagnostics:** `Diagnostics.tsx` renders its shell immediately and fetches `/api/system/status` and `/api/diagnostics` independently. The API computes `queue_summary` in a single pass from `endpointsRes` (with `last_error` using `idx_deliveries_endpoint_last_error`) and serves cached snapshots (`10s` fresh / `60s` stale-while-revalidate).
+- **Queue lag & KPI semantics:** When a time-range filter is active (e.g., `Last 15 minutes`), **Pending Queue** counts deliveries *created in that range* while displaying the global backlog and oldest pending lag (`Global: N · Oldest lag: ...`) from `/api/system/status` (`30s` fresh / `5m` stale-while-revalidate via `MIN(d.created_at)`). **Delivery Rate** renders `—` when zero deliveries in the selected range have completed. The topbar and Diagnostics header display a client-side `Updated <age>` indicator (paused while hidden).
 
 ### PostgreSQL
 

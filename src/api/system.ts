@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
-import { singleFlightTtl } from '../cache.js';
+import { staleWhileRevalidateTtl } from '../cache.js';
 import { readQueryWithTimeout } from '../db/query-timeout.js';
 import { firstEligibleDueSql, retryBackoffDueSql } from '../delivery/delay.js';
 import { isRedisConnected } from '../redis.js';
@@ -150,37 +150,63 @@ export async function evaluateReadiness(fastify: FastifyInstance): Promise<Readi
   };
 }
 
-const SYSTEM_QUEUE_CACHE_TTL_MS = 5_000;
+const SYSTEM_QUEUE_FRESH_TTL_MS = 30_000;
+const SYSTEM_QUEUE_STALE_TTL_MS = 5 * 60_000;
 
 async function buildSystemStatus(fastify: FastifyInstance) {
   const readiness = await evaluateReadiness(fastify);
   let queuedDeliveries = 0;
   let dueDeliveries = 0;
+  let oldestQueuedAt: string | null = null;
+  let oldestQueuedAgeMs: number | null = null;
+  let queueSnapshotAt: string | null = null;
 
   // Never scan deliveries while in recovery mode.
   if (readiness.body.checks.postgres.ok && fastify.db && !systemState.isRecovery()) {
     try {
-      const counts = await singleFlightTtl(
+      const cached = await staleWhileRevalidateTtl(
         fastify.db,
         'system:queue_counts',
-        SYSTEM_QUEUE_CACHE_TTL_MS,
+        SYSTEM_QUEUE_FRESH_TTL_MS,
+        SYSTEM_QUEUE_STALE_TTL_MS,
         async () => {
-          const res = await readQueryWithTimeout<{ total_queued: number; due_now: number }>(
+          const res = await readQueryWithTimeout<{
+            total_queued: number;
+            due_now: number;
+            oldest_queued_at: Date | string | null;
+          }>(
             fastify.db,
             `SELECT
                COUNT(*)::int AS total_queued,
-               COUNT(CASE WHEN ${firstEligibleDueSql('d', 'NOW()')} AND ${retryBackoffDueSql('d', 'NOW()')} THEN 1 END)::int AS due_now
+               COUNT(CASE WHEN ${firstEligibleDueSql('d', 'NOW()')} AND ${retryBackoffDueSql('d', 'NOW()')} THEN 1 END)::int AS due_now,
+               MIN(d.created_at) AS oldest_queued_at
              FROM deliveries d
              WHERE d.status IN ('pending', 'retrying')`,
           );
+          const rawOldest = res.rows[0]?.oldest_queued_at;
+          const oldestIso =
+            rawOldest instanceof Date
+              ? rawOldest.toISOString()
+              : typeof rawOldest === 'string' && rawOldest
+                ? rawOldest
+                : null;
           return {
             total_queued: res.rows[0]?.total_queued ?? 0,
             due_now: res.rows[0]?.due_now ?? 0,
+            oldest_queued_at: oldestIso,
           };
         },
       );
-      queuedDeliveries = counts.total_queued;
-      dueDeliveries = counts.due_now;
+      queuedDeliveries = cached.value.total_queued;
+      dueDeliveries = cached.value.due_now;
+      oldestQueuedAt = cached.value.oldest_queued_at;
+      if (oldestQueuedAt) {
+        const parsedMs = Date.parse(oldestQueuedAt);
+        if (Number.isFinite(parsedMs)) {
+          oldestQueuedAgeMs = Math.max(0, Date.now() - parsedMs);
+        }
+      }
+      queueSnapshotAt = new Date(cached.cachedAt).toISOString();
     } catch {
       // Non-fatal while DB is unhealthy or query timed out
     }
@@ -192,6 +218,9 @@ async function buildSystemStatus(fastify: FastifyInstance) {
       total_queued: queuedDeliveries,
       due_now: dueDeliveries,
       in_flight: fastify.getInFlightCount?.() ?? 0,
+      oldest_queued_at: oldestQueuedAt,
+      oldest_queued_age_ms: oldestQueuedAgeMs,
+      snapshot_at: queueSnapshotAt,
     },
   };
 }

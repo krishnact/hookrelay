@@ -17,9 +17,32 @@ interface StatsCardsProps {
         disk_pressure?: 'ok' | 'warning' | 'critical' | 'unknown';
       } | null;
     };
+    queue?: {
+      total_queued?: number;
+      due_now?: number;
+      in_flight?: number;
+      oldest_queued_at?: string | null;
+      oldest_queued_age_ms?: number | null;
+      snapshot_at?: string | null;
+    };
   } | null;
   expandedChart?: boolean;
   rangeLabel?: string;
+}
+
+function formatLagCompact(ms: number | null | undefined): string | null {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return null;
+  const totalSec = Math.floor(ms / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const totalMin = Math.floor(totalSec / 60);
+  const remSec = totalSec % 60;
+  if (totalMin < 60) return remSec > 0 ? `${totalMin}m ${remSec}s` : `${totalMin}m`;
+  const totalHr = Math.floor(totalMin / 60);
+  const remMin = totalMin % 60;
+  if (totalHr < 24) return remMin > 0 ? `${totalHr}h ${remMin}m` : `${totalHr}h`;
+  const days = Math.floor(totalHr / 24);
+  const remHr = totalHr % 24;
+  return remHr > 0 ? `${days}d ${remHr}h` : `${days}d`;
 }
 
 function formatBytesCompact(bytes: number): string {
@@ -38,6 +61,16 @@ export function StatsCards({ stats, systemStatus, expandedChart = false, rangeLa
 
   const spool = systemStatus?.checks?.spool;
   const wal = systemStatus?.checks?.wal;
+  const globalQueue = systemStatus?.queue;
+  const hasGlobalQueue = typeof globalQueue?.total_queued === 'number';
+  const globalQueuedCount = Number(globalQueue?.total_queued ?? 0);
+  const globalLag = globalQueuedCount > 0 ? formatLagCompact(globalQueue?.oldest_queued_age_ms) : null;
+  const isRangeFiltered = Boolean(rangeLabel && rangeLabel !== 'All time');
+  const completedDeliveries =
+    Number(stats.successful_deliveries ?? 0) +
+    Number(stats.failed_deliveries ?? 0) +
+    Number(stats.dead_deliveries ?? 0);
+  const hasCompletedDeliveries = completedDeliveries > 0;
   const spoolPending = Number(spool?.pending_files ?? 0);
   const walPendingBytes = Number(wal?.pending_bytes ?? 0);
   const hasIntakeBacklog = spoolPending > 0 || walPendingBytes > 0;
@@ -151,12 +184,24 @@ export function StatsCards({ stats, systemStatus, expandedChart = false, rangeLa
         </div>
         <div
           className="stat-value"
-          style={{ color: stats.success_rate >= 95 ? 'var(--success-text)' : stats.success_rate >= 80 ? 'var(--warning-text)' : 'var(--error-text)' }}
+          style={{
+            color: !hasCompletedDeliveries
+              ? 'var(--text-muted)'
+              : stats.success_rate >= 95
+                ? 'var(--success-text)'
+                : stats.success_rate >= 80
+                  ? 'var(--warning-text)'
+                  : 'var(--error-text)',
+          }}
         >
-          {stats.success_rate}%
+          {hasCompletedDeliveries ? `${stats.success_rate}%` : '—'}
         </div>
         <div className="stat-meta">
-          {stats.successful_deliveries.toLocaleString()} / {stats.total_deliveries.toLocaleString()} deliveries
+          {hasCompletedDeliveries
+            ? `${stats.successful_deliveries.toLocaleString()} / ${stats.total_deliveries.toLocaleString()} deliveries`
+            : stats.total_deliveries > 0
+              ? `0 completed of ${stats.total_deliveries.toLocaleString()} queued`
+              : 'No deliveries in range'}
         </div>
       </div>
       </ResizableCard>
@@ -173,7 +218,30 @@ export function StatsCards({ stats, systemStatus, expandedChart = false, rangeLa
         >
           {stats.pending_deliveries.toLocaleString()}
         </div>
-        <div className="stat-meta">Awaiting dispatch / retry</div>
+        <div className="stat-meta">
+          {isRangeFiltered ? `In ${rangeLabel} · awaiting dispatch` : 'Awaiting dispatch / retry'}
+        </div>
+        {hasGlobalQueue && (isRangeFiltered || globalLag) && (
+          <div
+            className="stat-meta mono"
+            style={{
+              color: globalQueuedCount > 0 ? 'var(--warning-text)' : 'var(--text-muted)',
+              fontSize: '11px',
+              marginTop: '2px',
+            }}
+            title={
+              globalQueue?.oldest_queued_at
+                ? `Oldest queued delivery arrived ${new Date(globalQueue.oldest_queued_at).toLocaleString()}${globalQueue.snapshot_at ? ` (snapshot ${new Date(globalQueue.snapshot_at).toLocaleTimeString()})` : ''}`
+                : globalQueue?.snapshot_at
+                  ? `Global queue snapshot taken at ${new Date(globalQueue.snapshot_at).toLocaleTimeString()}`
+                  : undefined
+            }
+          >
+            {isRangeFiltered ? `Global: ${globalQueuedCount.toLocaleString()}` : null}
+            {isRangeFiltered && globalLag ? ' · ' : null}
+            {globalLag ? `Oldest lag: ${globalLag}` : null}
+          </div>
+        )}
         {showIntakeLine && (
           <div
             className="stat-meta mono"

@@ -1,6 +1,5 @@
 import type { FastifyPluginAsync } from 'fastify';
 import {
-  invalidateSingleFlightByPrefix,
   invalidateSwrByPrefix,
   staleWhileRevalidateTtl,
 } from '../cache.js';
@@ -323,7 +322,7 @@ export const diagnosticsRoutes: FastifyPluginAsync = async (fastify) => {
         );
 
     invalidateSwrByPrefix(db, 'diagnostics:');
-    invalidateSingleFlightByPrefix(db, 'system:queue_counts');
+    invalidateSwrByPrefix(db, 'system:queue_counts');
     const result = await fastify.forceWakeWorker();
     deliveryEvents.emit('queue:wake');
     await db.query("SELECT pg_notify('hookrelay_queue_wake', 'release-deferred')").catch(() => {});
