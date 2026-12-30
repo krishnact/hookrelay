@@ -19,6 +19,7 @@ import {
 } from './Icons.tsx';
 import { ThemeSelector } from './ThemeSelector.tsx';
 import { TimeRangePicker } from './TimeRangePicker.tsx';
+import { useRelativeAge } from '../hooks/usePageVisible.ts';
 import type { TimeRangeState } from '../utils/timeRange.ts';
 
 import type { AuthUserInfo } from './AccountSettings.tsx';
@@ -41,6 +42,7 @@ interface LayoutProps {
   updatesPaused: boolean;
   onTogglePause: () => void;
   onManualRefresh: () => void;
+  lastRefreshedAt?: number | null;
   systemStatus?: {
     status: string;
     ready: boolean;
@@ -112,6 +114,7 @@ export function Layout({
   updatesPaused,
   onTogglePause,
   onManualRefresh,
+  lastRefreshedAt,
   systemStatus,
   pageTitle,
   pageSubtitle,
@@ -129,6 +132,7 @@ export function Layout({
       : 'Feed disconnected — click to pause';
   const canAccessPlatformSettings = !authEnabled || Boolean(currentUser?.is_site_admin_org);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const lastRefreshedLabel = useRelativeAge(lastRefreshedAt);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     try {
@@ -520,6 +524,15 @@ export function Layout({
                     ? 'Draining (503)'
                     : 'Unhealthy (503)'}
               </button>
+            )}
+            {lastRefreshedLabel && (
+              <span
+                className="mono"
+                title={lastRefreshedAt ? `Last refreshed at ${new Date(lastRefreshedAt).toLocaleString()}` : undefined}
+                style={{ fontSize: '11px', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}
+              >
+                Updated {lastRefreshedLabel}
+              </span>
             )}
             <div
               className={`topbar-feed-controls ${isLiveConnected ? 'is-connected' : 'is-disconnected'}`}

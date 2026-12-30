@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../api/client.ts';
+import { usePageVisible, useRelativeAge } from '../hooks/usePageVisible.ts';
 import { copyToClipboard } from '../utils/clipboard.ts';
 import { HelpTooltip } from './HelpTooltip.tsx';
 import {
@@ -58,6 +59,7 @@ export function Diagnostics({
     }
   };
   const [data, setData] = useState<any | null>(null);
+  const [lastFetchedAt, setLastFetchedAt] = useState<number | null>(null);
   const [sysStatus, setSysStatus] = useState<any | null>(null);
   const [drainReason, setDrainReason] = useState('');
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
@@ -67,6 +69,9 @@ export function Diagnostics({
   const busyRef = useRef(busy);
   const statusInFlightRef = useRef(false);
   const diagInFlightRef = useRef(false);
+  const isPageVisible = usePageVisible();
+  const diagUpdatedLabel = useRelativeAge(lastFetchedAt);
+  const wasPageHiddenRef = useRef(false);
   busyRef.current = busy;
 
   const loadStatus = useCallback(async () => {
@@ -91,6 +96,8 @@ export function Diagnostics({
     try {
       const res = await api.getDiagnostics();
       setData(res);
+      const cachedMs = res?.cached_at ? Date.parse(res.cached_at) : NaN;
+      setLastFetchedAt(Number.isFinite(cachedMs) ? cachedMs : Date.now());
     } catch (err: any) {
       setFeedback({ type: 'error', message: err.message || 'Failed to load diagnostics.' });
     } finally {
@@ -110,13 +117,23 @@ export function Diagnostics({
   }, [load]);
 
   useEffect(() => {
+    if (!isPageVisible) {
+      wasPageHiddenRef.current = true;
+      return;
+    }
     if (updatesPaused) return;
+    if (wasPageHiddenRef.current) {
+      wasPageHiddenRef.current = false;
+      if (!busyRef.current) {
+        void load();
+      }
+    }
     const timer = window.setInterval(() => {
       if (busyRef.current) return;
       void load();
     }, DIAGNOSTICS_REFRESH_MS);
     return () => window.clearInterval(timer);
-  }, [load, updatesPaused]);
+  }, [load, updatesPaused, isPageVisible]);
 
   const handleDrain = async () => {
     if (!window.confirm('Mark this instance DOWN (HTTP 503 on /readyz, /api/health, and /webhook/:source)? Load balancers like Caddy will stop sending new traffic to it.')) {
@@ -595,7 +612,16 @@ export function Diagnostics({
               </span>
             )}
           </div>
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+            {diagUpdatedLabel && (
+              <span
+                className="mono"
+                title={lastFetchedAt ? `Diagnostics snapshot from ${new Date(lastFetchedAt).toLocaleString()}` : undefined}
+                style={{ fontSize: '11px', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}
+              >
+                Updated {diagUpdatedLabel}
+              </span>
+            )}
             <button type="button" className="btn btn-secondary btn-sm" onClick={load} disabled={busy}>
               <RefreshIcon size={12} /> {loading ? 'Loading...' : 'Refresh'}
             </button>

@@ -25,6 +25,7 @@ import { Analytics } from './components/Analytics.tsx';
 import { LoginPage } from './components/LoginPage.tsx';
 import { InviteAcceptPage } from './components/InviteAcceptPage.tsx';
 import { RecoveryConsole } from './components/RecoveryConsole.tsx';
+import { usePageVisible } from './hooks/usePageVisible.ts';
 import type { AuthUserInfo } from './components/AccountSettings.tsx';
 import type { WorkspaceSummary } from './components/WorkspaceSettings.tsx';
 import {
@@ -168,6 +169,7 @@ export default function App() {
   const [endpoints, setEndpoints] = useState<any[]>([]);
   const [stats, setStats] = useState<any>(null);
   const [systemStatus, setSystemStatus] = useState<any>(null);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<number | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [activeWorkspaceSlug, setActiveWorkspaceSlugState] = useState<string>(() => getActiveWorkspace());
 
@@ -246,6 +248,7 @@ export default function App() {
       setSources(sourcesRes);
       setEndpoints(endpointsRes);
       if (sysRes) setSystemStatus(sysRes);
+      setLastRefreshedAt(Date.now());
     } catch (err) {
       console.error('Failed to load dashboard context data:', err);
     } finally {
@@ -276,6 +279,7 @@ export default function App() {
         });
         setEvents(res.data);
         setTotalEvents(res.total);
+        setLastRefreshedAt(Date.now());
       } catch (err) {
         console.error('Failed to fetch events:', err);
       }
@@ -323,6 +327,24 @@ export default function App() {
 
   const isAuthenticated = authChecked && (!authEnabled || Boolean(currentUser));
   const isRecoveryMode = systemStatus?.system?.mode === 'recovery';
+  const isPageVisible = usePageVisible();
+  const wasPageHiddenRef = useRef(false);
+
+  useEffect(() => {
+    if (!isPageVisible) {
+      wasPageHiddenRef.current = true;
+      return;
+    }
+    if (wasPageHiddenRef.current) {
+      wasPageHiddenRef.current = false;
+      if (isAuthenticated && !isRecoveryMode && !updatesPaused) {
+        loadSharedData();
+        if (pageRef.current === 1) {
+          loadEvents();
+        }
+      }
+    }
+  }, [isPageVisible, isAuthenticated, isRecoveryMode, updatesPaused, loadSharedData, loadEvents]);
 
   useEffect(() => {
     if (!isAuthenticated) return;
@@ -347,7 +369,7 @@ export default function App() {
   }, [isAuthenticated, isRecoveryMode, activeWorkspaceSlug, page, eventPageSize, filters, loadEvents, timeRange]);
 
   useEffect(() => {
-    if (!isAuthenticated || isRecoveryMode || updatesPaused) {
+    if (!isAuthenticated || isRecoveryMode || updatesPaused || !isPageVisible) {
       setSseConnected(false);
       return;
     }
@@ -406,7 +428,7 @@ export default function App() {
       disconnect();
       setSseConnected(false);
     };
-  }, [isAuthenticated, isRecoveryMode, updatesPaused, activeWorkspaceSlug, loadSharedData, loadEvents]);
+  }, [isAuthenticated, isRecoveryMode, updatesPaused, isPageVisible, activeWorkspaceSlug, loadSharedData, loadEvents]);
 
   const resetEventFilters = useCallback(() => {
     const resolved = resolveTimeRange(timeRangeRef.current);
@@ -663,6 +685,7 @@ export default function App() {
       updatesPaused={updatesPaused}
       onTogglePause={handleTogglePause}
       onManualRefresh={handleManualRefresh}
+      lastRefreshedAt={lastRefreshedAt}
       systemStatus={systemStatus}
       pageTitle={meta.title}
       pageSubtitle={meta.subtitle}
