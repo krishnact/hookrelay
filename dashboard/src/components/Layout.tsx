@@ -529,7 +529,16 @@ export function Layout({
               <span
                 className="mono"
                 title={lastRefreshedAt ? `Last refreshed at ${new Date(lastRefreshedAt).toLocaleString()}` : undefined}
-                style={{ fontSize: '11px', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}
+                style={{
+                  display: 'inline-block',
+                  width: '17ch',
+                  textAlign: 'right',
+                  fontVariantNumeric: 'tabular-nums',
+                  fontSize: '11px',
+                  color: 'var(--text-muted)',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
               >
                 Updated {lastRefreshedLabel}
               </span>
