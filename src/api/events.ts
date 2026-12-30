@@ -144,8 +144,11 @@ export function buildEventFilterClause(
     conditions.push(`e.received_at <= ${addParam(query.to)}::timestamptz`);
   }
   if (query.search) {
-    const p = addParam(`%${query.search}%`);
-    conditions.push(`(e.body ILIKE ${p} OR e.event_type ILIKE ${p} OR e.id ILIKE ${p})`);
+    const trimmedSearch = query.search.trim();
+    if (trimmedSearch) {
+      const p = addParam(`%${trimmedSearch}%`);
+      conditions.push(`(e.body ILIKE ${p} OR e.query ILIKE ${p} OR e.event_type ILIKE ${p} OR e.id ILIKE ${p})`);
+    }
   }
 
   // PostgreSQL 16+/19 safe JSONB payload field filters (never crashes on non-JSON bodies)

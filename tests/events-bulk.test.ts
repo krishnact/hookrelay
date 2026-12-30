@@ -47,6 +47,7 @@ describe('events bulk cancel/retry API & filter builder', () => {
     expect(whereClause).toContain('e.received_at >= $4::timestamptz');
     expect(whereClause).toContain('e.received_at <= $5::timestamptz');
     expect(whereClause).toContain('e.body ILIKE $6');
+    expect(whereClause).toContain('e.query ILIKE $6');
     expect(params).toEqual([
       'stripe',
       'invoice.paid',

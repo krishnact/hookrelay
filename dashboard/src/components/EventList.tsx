@@ -551,7 +551,7 @@ export function EventList({
     if (invalidDateRange) return;
     const handler = setTimeout(() => {
       onFilterChange({
-        search,
+        search: search.trim(),
         source: sourceParam,
         endpoint_id: endpointParam,
         status: statusParam,
@@ -893,7 +893,7 @@ export function EventList({
               type="text"
               className="input"
               style={{ paddingLeft: '30px' }}
-              placeholder="Search payload body, type, or ID..."
+              placeholder="Search body, query, type, or ID..."
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
