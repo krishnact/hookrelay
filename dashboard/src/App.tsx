@@ -202,6 +202,7 @@ export default function App() {
   const eventPageSizeRef = useRef(eventPageSize);
   const filtersRef = useRef(filters);
   const timeRangeRef = useRef(timeRange);
+  const canAccessSystemStatusRef = useRef(false);
   const sharedLoadInFlightRef = useRef(false);
   const sharedLoadQueuedRef = useRef(false);
   pageRef.current = page;
@@ -242,12 +243,16 @@ export default function App() {
         api.getStats(rangeQuery),
         api.getSources(),
         api.getEndpoints().catch(() => []),
-        api.getSystemStatus().catch(() => null),
+        canAccessSystemStatusRef.current ? api.getSystemStatus().catch(() => null) : Promise.resolve(null),
       ]);
       setStats(statsRes);
       setSources(sourcesRes);
       setEndpoints(endpointsRes);
-      if (sysRes) setSystemStatus(sysRes);
+      if (canAccessSystemStatusRef.current && sysRes) {
+        setSystemStatus(sysRes);
+      } else if (!canAccessSystemStatusRef.current) {
+        setSystemStatus(null);
+      }
       setLastRefreshedAt(Date.now());
     } catch (err) {
       console.error('Failed to load dashboard context data:', err);
@@ -326,6 +331,9 @@ export default function App() {
   }, [checkAuth]);
 
   const isAuthenticated = authChecked && (!authEnabled || Boolean(currentUser));
+  const canAccessSystemStatus =
+    !authEnabled || Boolean(currentUser?.is_site_admin_org && !currentUser?.impersonation?.active);
+  canAccessSystemStatusRef.current = canAccessSystemStatus;
   const isRecoveryMode = systemStatus?.system?.mode === 'recovery';
   const isPageVisible = usePageVisible();
   const wasPageHiddenRef = useRef(false);
@@ -348,10 +356,14 @@ export default function App() {
 
   useEffect(() => {
     if (!isAuthenticated) return;
+    if (!canAccessSystemStatus) {
+      setSystemStatus(null);
+      return;
+    }
     api.getSystemStatus().then((status) => {
       if (status) setSystemStatus(status);
     }).catch(() => {});
-  }, [isAuthenticated]);
+  }, [isAuthenticated, canAccessSystemStatus]);
 
   useEffect(() => {
     if (!isAuthenticated || isRecoveryMode) return;
@@ -621,6 +633,7 @@ export default function App() {
     return (
       <RecoveryConsole
         systemStatus={systemStatus}
+        canManageRecovery={canAccessSystemStatus}
         onStatusChange={setSystemStatus}
         onExited={(next) => {
           setSystemStatus(next);
@@ -813,6 +826,7 @@ export default function App() {
       {!selectedEventId && currentPage === 'diagnostics' && (
         <Diagnostics
           key={activeWorkspaceSlug}
+          canAccessSystemStatus={canAccessSystemStatus}
           onSystemStatusChange={setSystemStatus}
           activeTab={(subTab as DiagnosticsTab) || 'overview'}
           onTabChange={handleDiagnosticsTabChange}

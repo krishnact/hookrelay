@@ -20,6 +20,7 @@ interface PgActivityResponse {
 
 interface RecoveryConsoleProps {
   systemStatus: any;
+  canManageRecovery?: boolean;
   onStatusChange: (next: any) => void;
   onExited: (next: any) => void;
   onLogout?: () => void;
@@ -51,6 +52,7 @@ function formatDuration(ms: number | null | undefined): string {
 
 export function RecoveryConsole({
   systemStatus,
+  canManageRecovery = true,
   onStatusChange,
   onExited,
   onLogout,
@@ -61,6 +63,7 @@ export function RecoveryConsole({
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const loadSnapshot = useCallback(async () => {
+    if (!canManageRecovery) return;
     try {
       setBusy(true);
       const [statusRes, activityRes] = await Promise.all([
@@ -77,11 +80,40 @@ export function RecoveryConsole({
     } finally {
       setBusy(false);
     }
-  }, [onStatusChange]);
+  }, [canManageRecovery, onStatusChange]);
 
   useEffect(() => {
+    if (!canManageRecovery) return;
     void loadSnapshot();
-  }, [loadSnapshot]);
+  }, [canManageRecovery, loadSnapshot]);
+
+  const handleCheckAgain = async () => {
+    try {
+      setBusy(true);
+      setFeedback(null);
+      const prefix = (import.meta as any).env.DEV ? 'http://localhost:9090' : '';
+      const res = await fetch(`${prefix}/api/health`, {
+        cache: 'no-store',
+        credentials: 'same-origin',
+      });
+      const body = await res.json().catch(() => null);
+      if (body && body.status !== 'recovery') {
+        onExited(null);
+      } else {
+        setFeedback({
+          type: 'error',
+          message: 'Maintenance / recovery mode is still active. Please check again shortly.',
+        });
+      }
+    } catch {
+      setFeedback({
+        type: 'error',
+        message: 'Still unable to reach the server. Please check again shortly.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleCancelAllReads = async () => {
     if (!window.confirm('Send pg_cancel_backend() to all active SELECT/WITH queries? Write queries (INSERT/UPDATE/DELETE) are untouched.')) {
@@ -147,6 +179,48 @@ export function RecoveryConsole({
   const spool = systemStatus?.checks?.spool;
   const wal = systemStatus?.checks?.wal;
   const reason = systemStatus?.system?.reason;
+
+  if (!canManageRecovery) {
+    return (
+      <div style={{ minHeight: '100dvh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg-primary)', color: 'var(--text-primary)', padding: '24px' }}>
+        <div className="card" style={{ maxWidth: '540px', width: '100%', borderColor: 'var(--warning-border, var(--border-color))' }}>
+          <div className="card-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <AlertTriangleIcon size={18} />
+              <div>
+                <h1 className="card-title" style={{ fontSize: '18px' }}>Maintenance / Recovery in Progress</h1>
+                <p className="card-subtitle">
+                  The dashboard is temporarily paused while administrators perform maintenance. Incoming webhooks continue to be accepted safely by the ingest service.
+                </p>
+              </div>
+            </div>
+          </div>
+          <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            {reason && (
+              <div className="banner banner-error">
+                <span><strong>Status:</strong> {reason}</span>
+              </div>
+            )}
+            {feedback && (
+              <div className="banner banner-error">
+                <span>{feedback.message}</span>
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => void handleCheckAgain()} disabled={busy}>
+                <RefreshIcon size={12} /> {busy ? 'Checking...' : 'Check Again'}
+              </button>
+              {onLogout && (
+                <button type="button" className="btn btn-secondary btn-sm" onClick={onLogout}>
+                  Sign out{currentUsername ? ` (${currentUsername})` : ''}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div style={{ minHeight: '100dvh', background: 'var(--bg-primary)', color: 'var(--text-primary)', padding: '24px' }}>

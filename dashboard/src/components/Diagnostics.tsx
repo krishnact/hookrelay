@@ -33,6 +33,7 @@ function formatAge(iso: string | null | undefined): string {
 }
 
 interface DiagnosticsProps {
+  canAccessSystemStatus?: boolean;
   onSystemStatusChange?: (status: any) => void;
   activeTab?: DiagnosticsTab;
   onTabChange?: (tab: DiagnosticsTab) => void;
@@ -44,6 +45,7 @@ const DIAGNOSTICS_REFRESH_MS = 5000;
 type DiagnosticsTab = 'overview' | 'queue' | 'workers';
 
 export function Diagnostics({
+  canAccessSystemStatus = false,
   onSystemStatusChange,
   activeTab: controlledTab,
   onTabChange,
@@ -75,6 +77,10 @@ export function Diagnostics({
   busyRef.current = busy;
 
   const loadStatus = useCallback(async () => {
+    if (!canAccessSystemStatus) {
+      setSysStatus(null);
+      return;
+    }
     if (statusInFlightRef.current) return;
     statusInFlightRef.current = true;
     try {
@@ -88,7 +94,7 @@ export function Diagnostics({
     } finally {
       statusInFlightRef.current = false;
     }
-  }, [onSystemStatusChange]);
+  }, [canAccessSystemStatus, onSystemStatusChange]);
 
   const loadDiagnostics = useCallback(async () => {
     if (diagInFlightRef.current) return;
